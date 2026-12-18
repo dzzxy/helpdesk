@@ -1,6 +1,6 @@
 [package]
 name = "software-deployment-rust"
-version = "0.1.16"
+version = "0.1.25"
 edition = "2024"
 description = "Windows software deployment and endpoint administration tool"
 
@@ -15,7 +15,7 @@ aes-gcm = "0.10"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 wmi = "0.18.4"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_UpdateAgent", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 rusqlite = { version = "0.42", features = ["bundled"] }
 roxmltree = "0.21"
 zip = { version = "2", default-features = false, features = ["deflate"] }

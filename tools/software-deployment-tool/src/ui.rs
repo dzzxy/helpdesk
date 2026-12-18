@@ -5,6 +5,7 @@ mod guidance;
 mod session_selection;
 mod suggestions;
 mod splitter;
+mod theme;
 use pages::*;
 use crate::{model::{self, Credentials, Request, Result}, remote::{self, Reporter}, win::{self, wide}};
 use std::{cell::Cell, fs, mem::{size_of, zeroed}, ptr::{null, null_mut}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
@@ -16,7 +17,11 @@ const WM_DONE:u32=WM_APP+2;
 const NAV:i32=301;
 const NAV_MAINTENANCE:i32=302;
 const CLEAR_TARGETS:i32=751;
-const WINDOW_TITLE:&str=if cfg!(debug_assertions){"企业软件部署 · Rust 0.1.16 调试核对（开发中）"}else{"企业软件部署 · Rust 0.1.16 复刻核对版（开发中）"};
+const WINDOW_TITLE:&str=if cfg!(debug_assertions){
+    concat!("企业软件部署 · Rust ", env!("CARGO_PKG_VERSION"), " 调试核对（开发中）")
+}else{
+    concat!("企业软件部署 · Rust ", env!("CARGO_PKG_VERSION"), " 复刻核对版（开发中）")
+};
 const RUN:i32=201;
 const CANCEL:i32=202;
 const SESSIONS:i32=203;
@@ -49,13 +54,15 @@ const WM_SESSIONS:u32=WM_APP+3;
 const WM_INVENTORY:u32=WM_APP+4;
 const TASK_HISTORY:i32=210;
 const TASK_CENTER:i32=211;
-const NAVIGATION:[(i32,&str);10]=[(0,"安装任务"),(1,"文件夹分发"),(3,"电脑信息收集"),(7,"软件卸载"),(-1,"维护"),(4,"提权打开无窗口显示"),(8,"安全日志维护"),(9,"日志诊断收集"),(5,"连接诊断与修复"),(10,"软件提权")];
+const NAVIGATION:[(i32,&str);15]=[(0,"安装任务"),(1,"文件夹分发"),(3,"电脑信息收集"),(7,"软件卸载"),(-1,"维护"),(4,"提权打开无窗口显示"),(8,"安全日志维护"),(9,"日志诊断收集"),(5,"连接诊断与修复"),(10,"软件提权"),(maintenance::POLICY_PAGE,"组策略刷新"),(maintenance::REGISTRY_PAGE,"注册表编辑"),(maintenance::UPDATE_PAGE,"Windows 更新"),(POWERSHELL_PAGE,"远程 PowerShell"),(crate::local_groups::PAGE,"本地组成员")];
 const REGISTRY_VIEW:i32=116;
 const INVENTORY_OPTIONS:i32=600;
 const RESULT_TABLE:i32=405;
 const LOG_RANGE:i32=117;
 const LOG_OPTIONS:i32=620;
-const PAGE_COUNT:usize=12;
+const PAGE_COUNT:usize=17;
+mod maintenance;
+mod registry_security;
 const WM_RESULT:u32=WM_APP+6;
 const WM_PROGRESS:u32=WM_APP+7;
 const SOFTWARE_SEARCH:i32=118;
@@ -102,7 +109,7 @@ fn select_local_folder(owner: HWND) -> Option<String> {
 
 struct Control { id:i32, handle:HWND, x:i32,y:i32,w:i32,h:i32,page:i32 }
 struct Batch {id:String,cancel:Arc<AtomicBool>,started:Instant}
-struct Ui { suggestions:suggestions::Suggestions, guidance:guidance::Guidance, window:HWND, canvas:HWND, layout_in_progress:Cell<bool>, controls:Vec<Control>, font:HFONT, title_font:HFONT, page:i32, busy:bool, closing:bool, cancel:Arc<AtomicBool>, logs:[String;PAGE_COUNT], statuses:[String;PAGE_COUNT], batches:std::collections::HashMap<usize,Batch>, scale:f64, started:Instant, sessions:Vec<(String,String,u32)>, inventory: Vec<serde_json::Value>, records:[Vec<serde_json::Value>;PAGE_COUNT], history:Vec<crate::tasks::Entry>, junk_host:String, junk_items:Vec<serde_json::Value>, junk_selection:Vec<serde_json::Value>, review_pending:bool, elevation_preview:Option<serde_json::Value>, approve_pending:bool, retry_request:Option<(Vec<String>,Request)>, page_state:pages::State, _not_send:Cell<()> }
+struct Ui { suggestions:suggestions::Suggestions, guidance:guidance::Guidance, window:HWND, canvas:HWND, layout_in_progress:Cell<bool>, controls:Vec<Control>, font:HFONT, title_font:HFONT, page:i32, busy:bool, closing:bool, cancel:Arc<AtomicBool>, logs:[String;PAGE_COUNT], statuses:[String;PAGE_COUNT], batches:std::collections::HashMap<usize,Batch>, scale:f64, started:Instant, sessions:Vec<(String,String,u32,String)>, inventory: Vec<serde_json::Value>, records:[Vec<serde_json::Value>;PAGE_COUNT], history:Vec<crate::tasks::Entry>, junk_host:String, junk_items:Vec<serde_json::Value>, junk_selection:Vec<serde_json::Value>, review_pending:bool, elevation_preview:Option<serde_json::Value>, approve_pending:bool, retry_request:Option<(Vec<String>,Request)>, page_state:pages::State, registry_tree_context: Option<(String, u64)>, registry_security_pending: Option<serde_json::Value>, _not_send:Cell<()> }
 impl Ui {
     unsafe fn add(&mut self,id:i32,class:&str,text:&str,style:u32,x:i32,y:i32,w:i32,h:i32,page:i32) {
         unsafe {
@@ -127,17 +134,19 @@ impl Ui {
     fn checked(&self,id:i32)->bool {unsafe{SendMessageW(self.handle(id),BM_GETCHECK,0,0)==BST_CHECKED as isize}}
     fn build(&mut self) {
         unsafe {
-            self.add(501,"STATIC","操作台",SS_LEFT,16,24,170,28,-1);
-            self.add(502,"STATIC","Rust 核对版 0.1.16",SS_LEFT,24,59,180,24,-1);
-            self.add(526,"STATIC","部署",SS_LEFT,16,72,170,22,-1);
+            self.add(501,"STATIC","企业软件部署",SS_LEFT,16,19,180,34,-1);
+            SendMessageW(self.handle(501),WM_SETFONT,self.title_font as usize,1);
+            self.add(502,"STATIC",concat!("CorpInstaller · ", env!("CARGO_PKG_VERSION")),SS_LEFT,16,56,180,20,-1);
+            self.add(526,"STATIC","部署",SS_LEFT,16,82,170,22,-1);
             self.add(TASK_CENTER,"BUTTON","任务中心",WS_TABSTOP,10,590,184,42,-1);
-            self.add(527,"STATIC","● 管理端就绪\r\n免常驻 Agent\r\n临时服务 · SYSTEM 权限",SS_LEFT,12,650,182,72,-1);
-            self.add(NAV,"LISTBOX","",LBS_NOTIFY as u32|LBS_OWNERDRAWFIXED as u32|LBS_HASSTRINGS as u32|LBS_NOINTEGRALHEIGHT as u32|WS_TABSTOP,10,98,184,168,-1);
-            self.add(530,"STATIC","维护",SS_LEFT,16,284,170,22,-1);
-            self.add(NAV_MAINTENANCE,"LISTBOX","",LBS_NOTIFY as u32|LBS_OWNERDRAWFIXED as u32|LBS_HASSTRINGS as u32|LBS_NOINTEGRALHEIGHT as u32|WS_TABSTOP,10,310,184,210,-1);
+            self.add(527,"STATIC","● 管理端就绪",SS_LEFT,16,650,182,25,-1);
+            self.add(NAV,"LISTBOX","",LBS_NOTIFY as u32|LBS_OWNERDRAWFIXED as u32|LBS_HASSTRINGS as u32|LBS_NOINTEGRALHEIGHT as u32|WS_TABSTOP,10,110,184,166,-1);
+            self.add(530,"STATIC","维护",SS_LEFT,16,285,170,22,-1);
+            self.add(NAV_MAINTENANCE,"LISTBOX","",LBS_NOTIFY as u32|LBS_OWNERDRAWFIXED as u32|LBS_HASSTRINGS as u32|LBS_NOINTEGRALHEIGHT as u32|WS_TABSTOP|WS_VSCROLL,10,310,184,255,-1);
             for (id,items) in [(NAV,&NAVIGATION[..4]),(NAV_MAINTENANCE,&NAVIGATION[5..])]{
                 for (_,name) in items{SendMessageW(self.handle(id),LB_ADDSTRING,0,wide(name).as_ptr() as isize);}
-                SendMessageW(self.handle(id),LB_SETITEMHEIGHT,0,(42.0*self.scale) as isize);
+                let row_height = if id == NAV_MAINTENANCE { 31.0 } else { 40.0 };
+                SendMessageW(self.handle(id),LB_SETITEMHEIGHT,0,(row_height*self.scale).round() as isize);
             }
             SendMessageW(self.handle(NAV),LB_SETCURSEL,0,0);
             windows_sys::Win32::UI::Shell::SetWindowSubclass(self.handle(NAV),Some(navigation_keys),1,self.handle(NAV_MAINTENANCE) as usize);
@@ -236,6 +245,7 @@ impl Ui {
             self.add(519,"STATIC","关闭窗口会取消当前任务，临时文件和服务将在后台清理。",SS_LEFT,236,798,890,23,-1);
             EnableWindow(self.handle(CANCEL),0);
             self.build_pages();
+            self.build_maintenance();
             splitter::register();
             self.add(splitter::CONTROL, splitter::CLASS, "上下拖动调整结果区域", WS_TABSTOP, 236, 0, 1, 1, 3);
             ShowWindow(self.handle(splitter::CONTROL), SW_HIDE);
@@ -268,6 +278,9 @@ impl Ui {
             let mut rect=zeroed();GetClientRect(self.window,&mut rect);
             let physical_bottom=rect.bottom;canvas::layout(self,&mut rect);
             let sx=|n:i32|(n as f64*self.scale).round() as i32;
+            let task_center_top=(physical_bottom-sx(112)).max(sx(610));
+            let maintenance_height=(sx(31)*(NAVIGATION.len()-5) as i32+sx(6))
+                .min(task_center_top-sx(322));
             let extra_w=rect.right-sx(1150);
             let action_offset=match self.page { 1 => -40, 4 => -20, 2|8|5 => -175, 7|10 => -35, 3|9 => -45, 6|11 => -308, _ => 0 };
             for c in &self.controls {
@@ -283,15 +296,17 @@ impl Ui {
                 if c.y>=268 && c.y<452 && c.x>=236 {y-=sx(28);}
                 if c.y>=452 && c.x>=236 {y-=sx(24);}
                 if c.id==519 {y=rect.bottom-sx(31);}
-                if c.id==TASK_CENTER{y=(physical_bottom-sx(170)).max(sx(548));}
-                if c.id==527{y=(physical_bottom-sx(104)).max(sx(610));}
+                if c.id==TASK_CENTER{y=task_center_top;}
+                if c.id==527{y=(physical_bottom-sx(52)).max(sx(664));}
                 if c.id==LOG {y+=sx(170);}
-                let h=if c.id==LOG {(rect.bottom-y-sx(45)).max(sx(60))}else{sx(c.h)};
+                let h=if c.id==LOG {(rect.bottom-y-sx(45)).max(sx(60))}
+                    else if c.id==NAV_MAINTENANCE {maintenance_height}
+                    else{sx(c.h)};
                 canvas::move_control(self,c.handle,sx(c.x)+right_align,y,(sx(c.w)+stretch).max(sx(80)),h);
                 let visible=(c.page<0 && (c.page!=-2 || self.page<=1) && (c.page!=-3 || matches!(self.page,0|7|10)) || c.page==self.page)
                     && !(matches!(self.page,6|11) && [ACCOUNT,PASSWORD,506,507,SAVE_ACCOUNT,DELETE_ACCOUNT].contains(&c.id))
                     && !(matches!(self.page,6|11) && [TARGET,505].contains(&c.id));
-                ShowWindow(c.handle,if visible&&c.id!=502{SW_SHOW}else{SW_HIDE});
+                ShowWindow(c.handle,if visible{SW_SHOW}else{SW_HIDE});
             }
             ShowWindow(self.handle(SECONDARY),if matches!(self.page,1|3|4|5|7|8|9|10|11){SW_SHOW}else{SW_HIDE});
             ShowWindow(self.handle(THIRD),if matches!(self.page,4|7|10){SW_SHOW}else{SW_HIDE});
@@ -302,12 +317,14 @@ impl Ui {
             if self.page==1{self.layout_distribution(&rect);}
             if self.page==3{self.layout_inventory(&rect);}
             if self.page==5{self.layout_diagnostics(&rect);}
+            if self.page==POWERSHELL_PAGE{self.layout_powershell(&rect);}
             if self.page==7{self.layout_bcu(&rect);}
             if self.page==8{self.layout_security(&rect);}
             if self.page==9{self.layout_logs(&rect);}
             if self.page==0{self.layout_install(&rect);}
             if self.page==11{self.layout_tasks(&rect);}
             if self.page==10{self.layout_elevation(&rect);}
+            if matches!(self.page,maintenance::REGISTRY_PAGE|maintenance::POLICY_PAGE|maintenance::UPDATE_PAGE|crate::local_groups::PAGE){self.layout_maintenance(&rect);}
             let mut actual:RECT=zeroed();GetClientRect(self.window,&mut actual);
             canvas::move_control(self,self.handle(TITLE),sx(225),sx(34),(actual.right-sx(383)).max(sx(180)),sx(36));
             canvas::move_control(self,self.handle(CLEAR_TARGETS),actual.right-sx(146),sx(34),sx(122),sx(32));
@@ -341,6 +358,12 @@ impl Ui {
         self.page_state.remember[self.page as usize]=self.checked(REMEMBER_CREDENTIALS);
         self.page_state.timeouts[self.page as usize]=self.text(TIMEOUT);
         self.page=page;
+        unsafe {
+            let list = self.handle(RESULT_TABLE);
+            let style = GetWindowLongW(list, GWL_STYLE) as u32;
+            let desired = if page == maintenance::UPDATE_PAGE { style & !LVS_SINGLESEL } else { style | LVS_SINGLESEL };
+            if style != desired { SetWindowLongW(list, GWL_STYLE, desired as i32); }
+        }
         self.set(TIMEOUT,&self.page_state.timeouts[page as usize]);
         self.set(513,if page==5{"检测超时（秒）"}else{"单机超时（分钟）"});
         unsafe{SendMessageW(self.handle(REMEMBER_CREDENTIALS),BM_SETCHECK,if self.page_state.remember[page as usize]{BST_CHECKED}else{BST_UNCHECKED} as usize,0);}
@@ -353,17 +376,22 @@ impl Ui {
         self.set(STATUS, &self.statuses[page as usize]);
         self.refresh_log();
         let (title,hint,button)=match page {
-            0=>("安装任务","检测后可选择目标电脑的登录会话；存在多个会话时，会提示逐台选择。", "开始安装"),
+            0=>("安装任务","检测后可选择活动或已断开的登录会话。交互任务需要所选用户恢复连接。", "开始安装"),
             1=>("文件夹分发","目录会分发其中的内容；文件放到目标目录下。默认仅覆盖 SHA-256 不同的文件。","开始分发"),
             2=>("登录会话","通过原生 WTS 查询当前登录账号、会话 ID 和状态；查询不会上传组件。","检测登录会话"),
             3=>("电脑信息收集","通过一次性 Rust 服务读取 OS、CPU、内存、磁盘和登录会话。需要 ADMIN$ 与 SCM 权限。","收集电脑信息"),
             4=>("提权打开无窗口显示","选择 64 位或 32 位视图浏览 HKLM/HKU。固定值检测和写入使用原有视图。","浏览注册表"),
             5=>("连接诊断与修复","无需凭据可测 DNS、Ping 和端口；提供凭据时加测 ADMIN$/SCM、WMI、WinRM 权限。修复使用管理员凭据，首次 SSH 连接需核对指纹。","开始诊断"),
+            POWERSHELL_PAGE=>("远程 PowerShell","通过 WinRM 5985 和 Kerberos 在一台电脑上运行 UTF-8 编码的 .ps1 脚本。双击结果可查看完整输出。","选择脚本并运行…"),
             7=>("软件卸载","扫描目标电脑上的软件后选择卸载项目。","扫描软件"),
             8=>("安全日志维护","读取日志记录数量和覆盖配置，清理前需确认。","读取日志状态"),
             9=>("日志诊断收集","选择范围和类别，诊断包保存到管理机。","收集诊断日志"),
             10=>("软件提权","管理目标电脑的软件授权启动。","查看授权"),
             11=>("任务中心","查看任务状态、目标电脑和执行结果。","刷新任务"),
+            maintenance::REGISTRY_PAGE=>("注册表编辑","在左侧双击子项，或粘贴完整路径后按回车。右键目录项可打开权限。双击右侧的值可编辑。","读取"),
+            maintenance::POLICY_PAGE=>("组策略刷新","在目标电脑执行 gpupdate /force。计算机策略与活动用户策略分别返回结果。","刷新策略"),
+            crate::local_groups::PAGE=>("本地组成员","先检查名称并核对现有成员，再勾选要加入的组。双击结果查看完整成员列表。","检查名称"),
+            maintenance::UPDATE_PAGE=>("Windows 更新","按 Ctrl 或 Shift 多选后安装所选项，也可一次安装已查到的全部普通更新。双击查看详情。","检查更新"),
             _=>("功能覆盖说明","已实现功能见下方；此版本用于 Rust 原生性能与常用流程测试，尚不是 v80 完整替代版。","查看说明"),
         };
         self.set(TITLE,title);self.set(HINT,hint);self.set(RUN,button);
@@ -371,7 +399,7 @@ impl Ui {
         self.set(BROWSE, if page == 0 && self.checked(EXISTING) { "浏览目标机…" } else { "浏览文件…" });
         self.set(SECONDARY,match page{1=>"选择文件夹…",3=>"导出电脑信息…",5=>"修复连接",7=>"卸载选中软件",8=>"清理并自动覆盖",9=>"打开诊断包目录",10=>"预览并创建授权",11=>"重试选中任务",_=>"检测固定值"});
         self.set(THIRD,if page==10{"撤销选中授权"}else if page==7{"审核卸载残留…"}else{"写入固定值"});
-        self.set(505,match page{4=>"目标 IP 或计算机名（每行一台）",5=>"目标电脑 / IP（每行一台）",7=>"目标电脑",8=>"目标计算机名 / IP",10=>"IP 或主机名",_=>"目标电脑（每行一台）"});
+        self.set(505,match page{4=>"目标 IP 或计算机名（每行一台）",5=>"目标电脑 / IP（每行一台）",POWERSHELL_PAGE=>"目标电脑完整域名（单台）",7=>"目标电脑",8=>"目标计算机名 / IP",10=>"IP 或主机名",_=>"目标电脑（每行一台）"});
         self.set(506,if page==4{"目标账号（写入其 HKCU）"}else{"管理员账号"});
         self.set(507,if page==4{"管理员密码"}else{"密码"});
         self.set(517,if page==4{"要写入的值"}else{"DWORD 数据"});
@@ -382,7 +410,8 @@ impl Ui {
         if page==7{self.set(513,"超时（分钟）");self.set(RUN,"扫描已安装软件");self.set(SECONDARY,"卸载所选软件");self.set(524,"筛选软件名称、版本或发布者");}
         if page==8{self.set(RUN,"执行日志维护");}
         if page==9{self.set(RUN,"开始诊断收集");self.set(506,"目标管理员账号");self.set(507,"目标管理员密码");}
-        if page==10{self.set(RUN,"创建提权快捷方式");self.set(SECONDARY,"预览软件详情");self.set(REMEMBER_CREDENTIALS,"记住此账号密码");self.set(512,"使用者");self.set(SESSIONS,"重新检测用户");}
+        if page==maintenance::UPDATE_PAGE{self.set(SECONDARY,"可选更新");}
+        if page==10{self.set(RUN,"创建提权快捷方式");self.set(SECONDARY,"预览软件详情");self.set(REMEMBER_CREDENTIALS,"记住此账号密码");self.set(512,"目标交互用户");self.set(SESSIONS,"检测登录会话");}
         else{self.set(512,"登录会话");self.set(SESSIONS,"检测登录会话");}
         if page==4{
             self.set(HINT,"确认后，会把 TransparentEnabled 写到列表中每台电脑上对应目标账号的 HKCU。已有值会被覆盖。");
@@ -407,11 +436,11 @@ impl Ui {
         }
         tables::header(self.handle(RESULT_TABLE),columns.len(),self.page_state.sort[self.page as usize]);
     }}
-    fn table_row(&self,index:usize,columns:&[String]){
+    fn table_row(&self,index:usize,columns:&[String],tone:isize){
         unsafe{
             for (column,value) in columns.iter().enumerate(){
                 let mut value=wide(value);
-                let item=LVITEMW{mask:LVIF_TEXT,iItem:index as i32,iSubItem:column as i32,pszText:value.as_mut_ptr(),..zeroed()};
+                let item=LVITEMW{mask:LVIF_TEXT|if column==0{LVIF_PARAM}else{0},iItem:index as i32,iSubItem:column as i32,pszText:value.as_mut_ptr(),lParam:tone,..zeroed()};
                 SendMessageW(self.handle(RESULT_TABLE),if column==0{LVM_INSERTITEMW}else{LVM_SETITEMW},0,(&item as *const LVITEMW) as isize);
             }
         }
@@ -421,7 +450,7 @@ impl Ui {
         let selected=unsafe{SendMessageW(self.handle(RESULT_TABLE),LVM_GETNEXTITEM,usize::MAX,LVNI_SELECTED as isize)};
         unsafe{SendMessageW(self.handle(RESULT_TABLE),LVM_DELETEALLITEMS,0,0);}
         for (index,result) in self.shown_records().iter().enumerate(){
-            self.table_row(index,&tables::row(self.page,result));
+            self.table_row(index,&tables::row(self.page,result),theme::row_tone(result["state"].as_str().unwrap_or_default()));
         }
         if selected>=0{unsafe{
             let item=LVITEMW{stateMask:LVIS_SELECTED|LVIS_FOCUSED,state:LVIS_SELECTED|LVIS_FOCUSED,..zeroed()};
@@ -433,10 +462,14 @@ impl Ui {
         tables::shown_records(self.page,&self.records[self.page as usize],&query,self.page_state.sort[self.page as usize])
     }
     fn sort_results(&mut self,column:usize){
+        let update_selection = if self.page == maintenance::UPDATE_PAGE { self.selected_update_ids() } else { Vec::new() };
         let selected=if self.page==11{None}else{self.selected_record()};
         let sort=&mut self.page_state.sort[self.page as usize];let ascending=sort.is_none_or(|(previous,ascending)|previous!=column||!ascending);*sort=Some((column,ascending));
         if self.page==11{self.load_history();}else{self.refresh_results();
-            if let Some(selected)=selected{
+            if self.page == maintenance::UPDATE_PAGE {
+                self.restore_update_selection(&update_selection);
+                self.preview_selected_update();
+            } else if let Some(selected)=selected{
                 if let Some(index)=self.shown_records().iter().position(|row|row["computer"]==selected["computer"]&&row["id"]==selected["id"]&&row["data"]["id"]==selected["data"]["id"]){unsafe{
                     let item=LVITEMW{stateMask:LVIS_SELECTED|LVIS_FOCUSED,state:LVIS_SELECTED|LVIS_FOCUSED,..zeroed()};
                     SendMessageW(self.handle(RESULT_TABLE),LVM_SETITEMSTATE,usize::MAX,(&LVITEMW{state:0,..item} as *const LVITEMW) as isize);SendMessageW(self.handle(RESULT_TABLE),LVM_SETITEMSTATE,index,(&item as *const LVITEMW) as isize);
@@ -460,7 +493,7 @@ impl Ui {
                 if let Some((column,ascending))=self.page_state.sort[11]{self.history.sort_by_cached_key(|entry|tables::sort_key(tables::history_row(entry).get(column).map(String::as_str).unwrap_or_default()));if !ascending{self.history.reverse();}}
                 unsafe{SendMessageW(self.handle(RESULT_TABLE),LVM_DELETEALLITEMS,0,0);}
                 for (index,entry) in self.history.iter().enumerate(){
-                    self.table_row(index,&tables::history_row(entry));
+                    self.table_row(index,&tables::history_row(entry),theme::row_tone(tables::task_state(&entry.state)));
                 }
                 drop(_refresh);
                 if let Some(index)=selected_id.and_then(|id|self.history.iter().position(|entry|entry.id==id)){unsafe{
@@ -469,7 +502,7 @@ impl Ui {
                     SendMessageW(self.handle(RESULT_TABLE),LVM_SETITEMSTATE,index,(&item as *const LVITEMW) as isize);
                 }}
                 self.set(STATUS,&format!("共 {} 条任务记录",self.history.len()));
-                self.set(871,&format!("{}  ACTIVE",self.history.iter().filter(|entry|matches!(entry.state.as_str(),"Queued"|"Running"|"Cancelling")).count()));
+                self.set(871,&format!("{} 项进行中",self.history.iter().filter(|entry|matches!(entry.state.as_str(),"Queued"|"Running"|"Cancelling")).count()));
             },
             Err(error)=>self.set(STATUS,&error)
         }
@@ -483,8 +516,16 @@ impl Ui {
             })
         } else {self.selected_record()};
         if let Some(data)=data {
-            let text=serde_json::to_string_pretty(&data).unwrap_or_default();self.set(LOG,&text);
-            if matches!(self.page,0|1|4|5|8|10|11){
+            let receipt = if self.page == 11 { &data["result"] } else { &data["data"] };
+            let output = if data["operation"] == crate::powershell_task::OPERATION {
+                crate::powershell_task::display(receipt)
+            } else if matches!(data["operation"].as_str(), Some(crate::local_groups::CHECK | crate::local_groups::ADD)) {
+                crate::local_groups::display(receipt)
+            } else { String::new() };
+            let text = if output.is_empty() { serde_json::to_string_pretty(&data).unwrap_or_default() }
+                else { output };
+            self.set(LOG,&text);
+            if matches!(self.page,0|1|4|5|8|10|11|maintenance::UPDATE_PAGE|POWERSHELL_PAGE|crate::local_groups::PAGE){
                 let (text,note)=if text.chars().count()>1_000_000{(text.chars().take(1_000_000).collect::<String>(),"结果较长，仅显示前 100 万字符；完整结果保存在任务历史中。可选择并复制文本。")}
                     else{(text,"以下为选中项目的结果，可选择并复制文本。关闭此窗口不会修改任务。")};
                 if let Err(error)=crate::form::show(self.window,"任务结果详情",note,vec![crate::form::Field::memo(&text)]){self.set(STATUS,&error);}
@@ -614,25 +655,28 @@ impl Ui {
     fn show_sessions(&mut self, computer: String, rows: serde_json::Value, selected: Option<u32>) {
         if model::hosts(&self.text(TARGET)).ok().is_none_or(|targets|!targets.iter().any(|host|host.eq_ignore_ascii_case(&computer))){return;}
         let previous = unsafe { SendMessageW(self.handle(SESSION), CB_GETCURSEL, 0, 0) };
-        let selected = selected.or_else(|| self.sessions.get(previous as usize)
-            .filter(|(host, _, _)| host.eq_ignore_ascii_case(&computer))
-            .map(|(_, _, id)| *id));
-        self.sessions.retain(|(host,_,_)|!host.eq_ignore_ascii_case(&computer));
+        let previous = self.sessions.get(previous as usize).cloned();
+        self.sessions.retain(|(host,_,_,_)|!host.eq_ignore_ascii_case(&computer));
         unsafe{SendMessageW(self.handle(SESSION),CB_RESETCONTENT,0,0);}
-        for (_,label,_) in &self.sessions{unsafe{SendMessageW(self.handle(SESSION),CB_ADDSTRING,0,wide(label).as_ptr() as isize);}}
-        for row in rows.as_array().into_iter().flatten().filter(|row| row["state"] == "Active") {
+        for (_,label,_,_) in &self.sessions{unsafe{SendMessageW(self.handle(SESSION),CB_ADDSTRING,0,wide(label).as_ptr() as isize);}}
+        for row in rows.as_array().into_iter().flatten().filter(|row| win::logged_on_session(row)) {
             if let (Some(id), Some(account)) = (
                 row["sessionId"].as_u64().and_then(|id| u32::try_from(id).ok()).filter(|id| *id != 0),
                 row["account"].as_str().filter(|account| !account.trim().is_empty()),
             ) {
-                let label = format!("{computer} · {account} · 会话 {id}");
-                self.sessions.push((computer.clone(), label.clone(), id));
+                let state = win::session_state_label(row["state"].as_str().unwrap_or_default());
+                let label = format!("{computer} · {account} · 会话 {id} · {state}");
+                self.sessions.push((computer.clone(), label.clone(), id, account.to_owned()));
                 unsafe { SendMessageW(self.handle(SESSION), CB_ADDSTRING, 0, wide(&label).as_ptr() as isize); }
             }
         }
         unsafe {
-            let index = selected.and_then(|id| self.sessions.iter().position(|(host, _, session)| host.eq_ignore_ascii_case(&computer) && *session == id));
-            SendMessageW(self.handle(SESSION), CB_SETCURSEL, index.unwrap_or(if self.sessions.len() == 1 { 0 } else { usize::MAX }), 0);
+            let index = selected.and_then(|id| self.sessions.iter().position(|(host, _, session, _)| host.eq_ignore_ascii_case(&computer) && *session == id))
+                .or_else(|| previous.and_then(|(old_host, _, old_id, old_account)| self.sessions.iter().position(|(host, _, id, account)|
+                    host.eq_ignore_ascii_case(&old_host) && id == &old_id && account.eq_ignore_ascii_case(&old_account))));
+            let single_active = self.sessions.len() == 1 && rows.as_array().into_iter().flatten().any(|row|
+                row["state"] == "Active" && row["sessionId"] == self.sessions[0].2);
+            SendMessageW(self.handle(SESSION), CB_SETCURSEL, index.unwrap_or(if single_active { 0 } else { usize::MAX }), 0);
         }
     }
     fn review_junk(&mut self){
@@ -658,6 +702,13 @@ impl Ui {
         if self.busy{return;}
         let index=unsafe{SendMessageW(self.handle(RESULT_TABLE),LVM_GETNEXTITEM,usize::MAX,LVNI_SELECTED as isize)};
         let Some(entry)=self.history.get(index as usize)else{self.set(STATUS,"请选择需要重试的历史任务。");return;};
+        if entry.request.operation == crate::local_groups::ADD { self.set(STATUS,"请在本地组成员页重新检查名称并确认。"); return; }
+        if entry.request.operation.starts_with("registry-editor-") { self.set(STATUS,"请在注册表编辑页重新读取后操作。"); return; }
+        if entry.request.operation == crate::powershell_task::OPERATION {
+            self.set(STATUS, "请到连接诊断页重新选择并确认 PowerShell 脚本。");
+            return;
+        }
+        if entry.request.operation == crate::windows_update::INSTALL { self.set(STATUS,"请在 Windows 更新页重新检查并选择要安装的更新。"); return; }
         if ["Running","Queued","Cancelling"].contains(&entry.state.as_str()){self.set(STATUS,"所选任务尚未结束。");return;}
         self.retry_request=Some((vec![entry.target.clone()],entry.request.clone()));
         self.launch(Some("retry-history"));
@@ -673,13 +724,17 @@ impl Ui {
         }
     }
     fn launch(&mut self,override_operation:Option<&str>) {
+        self.launch_operation(override_operation, None, Vec::new(), None);
+    }
+    fn launch_operation(&mut self,override_operation:Option<&str>,registry:Option<(crate::registry_editor::Edit,String)>,updates:Vec<maintenance::SelectedUpdate>,script_path:Option<String>) {
         if self.page==11 && override_operation.is_none(){self.load_history();return;}
         if self.busy {return;}
         let retried=self.retry_request.is_some();
-        let operation=if let Some((_,request))=&self.retry_request {request.operation.clone()}else{override_operation.unwrap_or(match self.page{0 if self.direct_run_selected()=>"run",0=>"install",1=>"distribute",2=>"sessions",3=>"inventory",4=>"registry-query",5=>"diagnose",7=>"bcu-scan",8=>"security-clear",9=>"diagnostic-logs",10=>"elevation-create",_=>return}).to_owned()};
+        let operation=if let Some((_,request))=&self.retry_request {request.operation.clone()}else{match override_operation{Some(operation)=>operation,None=>match self.page{0 if self.direct_run_selected()=>"run",0=>"install",1=>"distribute",2=>"sessions",3=>"inventory",4=>"registry-query",5=>"diagnose",7=>"bcu-scan",8=>"security-clear",9=>"diagnostic-logs",10=>"elevation-create",maintenance::REGISTRY_PAGE=>"registry-editor-browse",maintenance::POLICY_PAGE=>"policy-update",maintenance::UPDATE_PAGE=>crate::windows_update::CHECK,crate::local_groups::PAGE=>crate::local_groups::CHECK,_=>return}}.to_owned()};
         let result=(||->Result<_>{
             if let Some((target,mut request))=self.retry_request.take(){
                 request.id=model::new_id();
+                if operation == "policy-update" { request.session = 0; }
                 let password=if operation=="diagnose"{String::new()}else{self.retry_password(&request.account)?};
                 let credentials=Credentials{account:request.account.clone(),password};
                 if operation!="diagnose"{request.validate()?;}
@@ -688,6 +743,7 @@ impl Ui {
             let mut targets=model::hosts(&self.text(TARGET))?;
             if operation=="connection-repair"{targets=vec![self.selected_record().and_then(|row|row["computer"].as_str().map(str::to_owned)).ok_or("先检测并选中一台需要修复的电脑。")?];}
             if matches!(operation.as_str(),"bcu-scan"|"bcu-uninstall")&&targets.len()!=1{return Err("软件卸载需要单台目标电脑。".into());}
+            if operation.starts_with("registry-editor-") && targets.len()!=1 {return Err("注册表编辑每次只能操作一台电脑。".into());}
             if operation=="distribute"&&self.checked(REMOTE_SOURCE)&&(self.text(SOURCE_COMPUTER).trim().is_empty()||self.text(SOURCE_ACCOUNT).trim().is_empty()){
                 return Err("请输入远程源电脑及其读取账号。".into());
             }
@@ -696,11 +752,11 @@ impl Ui {
                 credentials.password = crate::credentials::read(&credentials.account).map_err(|_| "请输入密码，或选择已保存的账号。".to_string())?;
             }
             let session_index = unsafe { SendMessageW(self.handle(SESSION), CB_GETCURSEL, 0, 0) };
-            let session = self.sessions.get(session_index as usize)
-                .filter(|(computer, _, _)| targets.len() == 1 && computer.eq_ignore_ascii_case(&targets[0]))
-                .map_or(0, |(_, _, session)| *session);
+            let (session, session_account) = self.sessions.get(session_index as usize)
+                .filter(|(computer, _, _, _)| targets.len() == 1 && computer.eq_ignore_ascii_case(&targets[0]))
+                .map_or((0, String::new()), |(_, _, session, account)| (*session, account.clone()));
             let mut request=Request {id:model::new_id(),operation:operation.clone(),account:credentials.account.clone(),source:self.text(self.source_control()).trim_matches('"').trim().into(),
-                destination:self.text(DESTINATION).trim().into(),arguments:self.text(ARGUMENTS),sha256:String::new(),session,
+                destination:self.text(DESTINATION).trim().into(),arguments:self.text(ARGUMENTS),sha256:String::new(),session,session_account,
                 timeout:self.text(TIMEOUT).trim().parse::<u32>().ok().and_then(|value|value.checked_mul(if self.page==5{1}else{60})).ok_or("超时请输入有效的正整数。")?,existing:self.checked(EXISTING),key:self.text(KEY).trim().into(),value:self.text(VALUE),
                 conflict: {
                     use model::ConflictPolicy::*;
@@ -708,6 +764,7 @@ impl Ui {
                     [Ask, Overwrite, Skip, Newer, DifferentHash].get(index as usize).copied().unwrap_or(Stop)
                 },
                 registry_view: if unsafe { SendMessageW(self.handle(REGISTRY_VIEW), CB_GETCURSEL, 0, 0) } == 1 {32} else {64},
+                registry_edit:Default::default(),
                 logs: crate::logs::Options {
                     days:[1,3,7,30].get(unsafe{SendMessageW(self.handle(LOG_RANGE),CB_GETCURSEL,0,0)} as usize).copied().unwrap_or(7),
                     performance:self.checked(LOG_OPTIONS),blue_screen:self.checked(LOG_OPTIONS+1),
@@ -725,6 +782,36 @@ impl Ui {
                     sessions:self.checked(INVENTORY_OPTIONS+4),software:self.checked(INVENTORY_OPTIONS+5),
                     hotfixes:self.checked(INVENTORY_OPTIONS+6),services:self.checked(INVENTORY_OPTIONS+7)
                 }};
+            if operation == crate::powershell_task::OPERATION {
+                if targets.len() != 1 { return Err("PowerShell 每次只能执行一台电脑。".into()); }
+                crate::powershell_task::validate_target(&targets[0])?;
+                request.source = script_path.ok_or("请选择 PowerShell 脚本。")?;
+                request.sha256 = crate::powershell_task::script_digest(&request.source)?;
+                request.arguments.clear();
+            }
+            if operation == "distribute" {
+                request.session = 0;
+                request.session_account.clear();
+            }
+            if operation.starts_with("registry-editor-") {
+                request.key = self.text(maintenance::PATH).trim().trim_end_matches('\\').into();
+                request.registry_view = self.registry_view();
+                if let Some((edit, value)) = registry {
+                    request.registry_edit = edit;
+                    request.value = value;
+                } else {
+                    request.value.clear();
+                }
+                request.session = 0;
+            } else if operation == "policy-update" {
+                request.value = self.policy_scope().into();
+                request.session = 0;
+            }
+            if operation == crate::windows_update::INSTALL {
+                let first = updates.first().ok_or("请先检查更新并选中要安装的项目。")?;
+                targets = updates.iter().map(|update| update.target.clone()).collect();
+                first.apply(&mut request);
+            }
             if operation.starts_with("elevation-"){
                 request.source=self.text(ELEVATION_PATH).trim_matches('"').trim().into();
                 request.elevation.trusted=operation=="elevation-create"||(operation=="elevation-approve"&&self.elevation_preview.as_ref().is_some_and(|preview|preview["creationRequested"]==true));
@@ -758,6 +845,37 @@ impl Ui {
                     request.bcu.display_name=selected["data"]["displayName"].as_str().unwrap_or_default().into();
                 }else{request.elevation.rule_id=selected["data"]["id"].as_str().ok_or("请选择授权规则。")?.into();}
             }
+            if matches!(operation.as_str(), crate::local_groups::CHECK | crate::local_groups::ADD) {
+                if targets.len() != 1 { return Err("本地组操作每次只支持一台目标电脑。".into()); }
+                request.key = self.text(maintenance::GROUP_INPUT).trim().to_owned();
+                if operation == crate::local_groups::ADD {
+                    let preview = self.records[crate::local_groups::PAGE as usize].iter().rev().find(|row| {
+                        row["operation"] == crate::local_groups::CHECK && row["data"]["sid"].is_string()
+                    }).ok_or("请先检查名称。")?;
+                    if !preview["computer"].as_str().is_some_and(|host| host.eq_ignore_ascii_case(&targets[0]))
+                        || preview["data"]["input"] != request.key || preview["data"]["operator"] != credentials.account {
+                        return Err("目标、账号或管理员凭据已切换，请重新检查名称。".into());
+                    }
+                    let users = self.checked(maintenance::GROUP_USERS);
+                    let admins = self.checked(maintenance::GROUP_ADMINS);
+                    let (selection, groups) = match (users, admins) {
+                        (true, true) => ("both", "Users 和 Administrators"),
+                        (true, false) => ("users", "Users"),
+                        (false, true) => ("admins", "Administrators"),
+                        (false, false) => return Err("请勾选要加入的组。".into()),
+                    };
+                    request.value = selection.into();
+                    request.sha256 = preview["data"]["sid"].as_str().unwrap_or_default().into();
+                    let identity = preview["data"]["identity"].as_str().unwrap_or_default();
+                    let extra = if admins { "\nAdministrators 授予该账号目标电脑的本地管理员权限。" } else { "" };
+                    let message = format!("目标电脑  {}\n账号  {}\n安全标识符  {}\n本地组  {}{}\n\n确认添加？",
+                        targets[0], identity, request.sha256, groups, extra);
+                    if unsafe { MessageBoxW(self.window, wide(&message).as_ptr(), wide("确认添加本地组成员").as_ptr(),
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } != IDYES {
+                        return Err("已取消添加。".into());
+                    }
+                }
+            }
             if operation=="connection-repair"{request.timeout=90;}
             if operation!="diagnose" {request.validate()?;if credentials.password.is_empty(){return Err("请输入本次任务使用的密码。".into());}}
             else if !(1..=30).contains(&request.timeout){return Err("检测超时请输入 1～30 秒。".into());}
@@ -774,6 +892,12 @@ impl Ui {
             }
         };
         let source_credentials=match self.source_credentials(&request,&credentials){Ok(credentials)=>credentials,Err(error)=>{self.set(STATUS,&error);return;}};
+        if operation == crate::powershell_task::OPERATION {
+            let text = format!("目标 {}\n账号 {}\n脚本 {}\nSHA-256 {}\n\n确认通过 WinRM 5985 执行此脚本？",
+                targets[0], credentials.account, request.source, request.sha256);
+            if unsafe { MessageBoxW(self.window, wide(&text).as_ptr(), wide("确认执行 PowerShell").as_ptr(),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) } != IDYES { return; }
+        }
         if operation=="distribute"&&(request.distribution.destination_preset=="Custom"&&crate::distribution::high_risk(&request.destination)||request.distribution.destination_preset!="Custom"&&request.distribution.destination_preset!="ProgramDataCompany"){
             let destination=if request.distribution.destination_preset=="Custom"{request.destination.clone()}else{format!("预设：{}（每台目标机按实际用户及系统配置解析目录）",self.text(DESTINATION_PRESET))};
             if unsafe{MessageBoxW(self.window,wide(&format!("目标：{destination}\n确认向 {} 写入文件？\n不会执行文件或删除目标的其他内容；覆盖同名文件可能影响系统、应用或用户配置。",targets.join(", "))).as_ptr(),wide("核对分发目标").as_ptr(),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)}!=IDYES{return;}
@@ -805,15 +929,25 @@ impl Ui {
             unsafe { SendMessageW(self.handle(SESSION), CB_RESETCONTENT, 0, 0); }
         }
         if operation == "inventory" { self.inventory.clear(); }
-        if !matches!(operation.as_str(),"sessions"|"bcu-uninstall"|"bcu-delete-junk"|"connection-repair"|"elevation-preview"|"elevation-discover"|"elevation-create"|"elevation-approve"|"elevation-revoke"){self.records[self.page as usize].clear();self.refresh_results();}
+        if !matches!(operation.as_str(),"sessions"|"bcu-uninstall"|"bcu-delete-junk"|"connection-repair"|"elevation-preview"|"elevation-discover"|"elevation-create"|"elevation-approve"|"elevation-revoke"|crate::windows_update::INSTALL|crate::powershell_task::OPERATION|crate::registry_editor::PERMISSIONS|crate::registry_editor::WRITE_PERMISSIONS){self.records[self.page as usize].clear();self.refresh_results();}
         self.busy=true;self.cancel=Arc::new(AtomicBool::new(false));self.started=Instant::now();
         let page=self.page as usize;let batch_id=model::new_id();
         self.batches.insert(page,Batch{id:batch_id.clone(),cancel:self.cancel.clone(),started:self.started});
         self.set(STATUS,"任务正在后台执行…");
-        unsafe{for id in [RUN,SECONDARY,THIRD,SESSIONS]{EnableWindow(self.handle(id),0);}EnableWindow(self.handle(CANCEL),1);}
-        self.append(format!("开始任务：{operation}，共 {} 台电脑。",targets.len()));
+        if self.page == maintenance::UPDATE_PAGE {
+            if let Some(update) = updates.first() {
+                let kb = if update.kb.is_empty() { String::new() } else { format!(" · {}", update.kb) };
+                self.update_card("安装更新 · 等待执行", &update.title, &format!("{}{kb} · 正在提交 {} 项更新", update.target, updates.len()));
+            } else {
+                let label = if operation == crate::windows_update::OPTIONAL { "检查可选更新" } else { "检查普通更新" };
+                self.update_card(label, &format!("正在检查 {} 台目标电脑", targets.len()), "正在提交任务");
+            }
+        }
+        unsafe{for id in [RUN,SECONDARY,THIRD,SESSIONS,maintenance::ROOT,maintenance::PATH,maintenance::VIEW,maintenance::UP,maintenance::EDIT,maintenance::SCOPE,maintenance::INSTALL_UPDATE,maintenance::INSTALL_ALL_UPDATES,maintenance::DELETE_REGISTRY_VALUE]{EnableWindow(self.handle(id),0);}EnableWindow(self.handle(CANCEL),1);}
+        let count_unit=if updates.is_empty(){"台电脑"}else{"项更新"};
+        self.append(format!("开始任务：{operation}，共 {} {count_unit}。",targets.len()));
         let hwnd=self.window as usize;let cancel=self.cancel.clone();
-        let concurrency = if operation=="distribute"{request.distribution.target_concurrency}else if operation=="diagnostic-logs"{
+        let concurrency = if operation == crate::windows_update::INSTALL { 1 } else if operation=="distribute"{request.distribution.target_concurrency}else if operation=="diagnostic-logs"{
             [1,2,4,8].get(unsafe{SendMessageW(self.handle(LOG_CONCURRENCY),CB_GETCURSEL,0,0)} as usize).copied().unwrap_or(4)
         }else if operation == "inventory" {
             let index = unsafe { SendMessageW(self.handle(INVENTORY_CONCURRENCY), CB_GETCURSEL, 0, 0) };
@@ -824,15 +958,19 @@ impl Ui {
             let selected_sessions=match session_selection::select(hwnd,&targets,&credentials,&request,&cancel,&report){
                 Ok(selected)=>selected,Err(error)=>{post_on(hwnd,WM_LOG,page,error.clone());post_on(hwnd,WM_DONE,page,error);return;}
             };
-            let prepared=targets.iter().map(|computer|{
+            let prepared=targets.iter().enumerate().map(|(index,computer)|{
                 let mut request=request.clone();request.id=model::new_id();
-                if let Some((session, account)) = selected_sessions.get(computer) {
-                    request.session = *session;
-                    post_on(hwnd, WM_SESSIONS, page, serde_json::json!([computer, [{"sessionId": session, "account": account, "state": "Active"}], session]).to_string());
+                if let Some(update) = updates.get(index) { update.apply(&mut request); }
+                if let Some(selected) = selected_sessions.get(computer) {
+                    request.session = selected.id;
+                    request.session_account.clone_from(&selected.account);
+                    if matches!(page as i32, 0 | 7 | 10) {
+                        post_on(hwnd, WM_SESSIONS, page, serde_json::json!([computer, selected.rows, selected.id]).to_string());
+                    }
                 }
                 let cancellation=crate::tasks::Cancellation::register(&request.id,&batch_id,&cancel);
                 let queued=crate::tasks::enqueue(&batch_id,computer,&request);
-                post_on(hwnd,WM_PROGRESS,page,serde_json::json!({"id":request.id,"computer":computer,"state":"等待执行","operation":operation,"detail":"正在排队"}).to_string());
+                post_task_progress(hwnd,page,&request,computer,"等待执行","正在排队",None);
                 (request,cancellation,queued)
             }).collect::<Vec<_>>();
             use std::sync::atomic::AtomicUsize;
@@ -840,7 +978,9 @@ impl Ui {
             let results = std::sync::Mutex::new(vec![None; targets.len()]);
             std::thread::scope(|scope| {
               for _ in 0..concurrency.min(targets.len()) {
-                scope.spawn(|| loop {
+                scope.spawn(|| {
+                let mut reboot_targets = std::collections::HashSet::new();
+                loop {
                 if cancel.load(Ordering::Relaxed){break;}
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(computer) = targets.get(index) else { break; };
@@ -849,12 +989,18 @@ impl Ui {
                 let start=Instant::now();
                 let outcome = (|| {
                     queued.as_ref().map_err(|error|error.clone())?;
+                    if operation == crate::windows_update::INSTALL && reboot_targets.contains(computer) {
+                        return Ok(serde_json::json!({"state":"Unconfirmed","message":"目标需要重启，此项未执行。重启后请重新检查更新。"}));
+                    }
                     let cancellation=cancellation.as_ref().map_err(|error|error.clone())?;
                     let task_cancel=&*cancellation.flag;
-                    let _lease=if matches!(operation.as_str(),"install"|"run"|"distribute"|"registry-set"|"security-clear"|"connection-repair"|"bcu-uninstall"|"bcu-delete-junk"|"elevation-create"|"elevation-approve"|"elevation-revoke"){
+                    let _lease=if matches!(operation.as_str(),"install"|"run"|"distribute"|"registry-set"|"registry-editor-write"|"registry-editor-delete"|crate::local_groups::ADD|crate::registry_editor::WRITE_PERMISSIONS|"policy-update"|"security-clear"|"connection-repair"|"bcu-uninstall"|"bcu-delete-junk"|"elevation-create"|"elevation-approve"|"elevation-revoke"|crate::powershell_task::OPERATION) || crate::windows_update::matches(&operation) {
                         Some(crate::tasks::TargetLease::acquire(computer,task_cancel)?)
                     }else{None};
                     crate::tasks::update(&request.id, "Running", "正在执行", None)?;
+                    if crate::windows_update::matches(&operation) {
+                        post_task_progress(hwnd,page,request,computer,"执行中","正在连接目标电脑",None);
+                    }
                     let progress=|data:serde_json::Value|{
                         if operation == "bcu-scan" && let Some(receipt) = data.get("scanReceipt") {
                             let sessions = receipt["sessions"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -864,17 +1010,17 @@ impl Ui {
                             post_on(hwnd, WM_SESSIONS, page, serde_json::json!([computer, sessions, null]).to_string());
                             return;
                         }
-                        if let Some(session) = data.get("interactiveSession") {
-                            post_on(hwnd, WM_SESSIONS, page, serde_json::json!([computer, [session], session["sessionId"]]).to_string());
-                            return;
-                        }
                         let _=crate::tasks::progress(&request.id,data["progress"].as_u64().unwrap_or_default() as u32,data["detail"].as_str().unwrap_or_default());
-                        post_on(hwnd,WM_PROGRESS,page,serde_json::json!({"id":request.id,"computer":computer,"state":"执行中","operation":operation,"detail":data["detail"],"data":data}).to_string());
+                        post_task_progress(hwnd,page,request,computer,"执行中",data["detail"].as_str().unwrap_or_default(),Some(&data));
                     };
                     if operation=="diagnose" { crate::diagnostics::diagnose(computer,request.timeout,&credentials,&report,task_cancel) }
                     else { remote::execute_with_source(computer,&credentials,source_credentials.as_ref(),request,&report,task_cancel,Some(&progress)) }
                 })();
+                if operation == crate::windows_update::INSTALL && outcome.as_ref().is_ok_and(|data| data["rebootRequired"] == true) {
+                    reboot_targets.insert(computer.clone());
+                }
                 let persisted = match &outcome {
+                    Ok(data) if operation.starts_with("registry-editor-") => crate::tasks::update(&request.id, model::outcome_state(data), &model::outcome_detail(data), None),
                     Ok(data) => crate::tasks::update(&request.id, model::outcome_state(data), &model::outcome_detail(data), Some(data)),
                     Err(error) => crate::tasks::update(&request.id, if cancel.load(Ordering::Relaxed)||cancellation.as_ref().is_ok_and(|task|task.flag.load(Ordering::Relaxed)) {"Cancelled"} else {"Failed"},error,None),
                 };
@@ -882,11 +1028,15 @@ impl Ui {
                 let scan_receipt_posted = operation == "bcu-scan"
                     && outcome.as_ref().is_ok_and(|data| data["applications"].is_array());
                 if !scan_receipt_posted {
-                    let table_record=match &outcome{
+                    let mut table_record=match &outcome{
                         Ok(data)=>serde_json::json!({"id":request.id,"computer":computer,"state":model::outcome_label(data),"operation":operation,
                             "detail":format!("{} · {:.1} 秒",model::outcome_detail(data),start.elapsed().as_secs_f64()),"data":data}),
                         Err(error)=>serde_json::json!({"id":request.id,"computer":computer,"state":"失败 / 未完成","operation":operation,"detail":error})
                     };
+                    if operation == crate::windows_update::INSTALL {
+                        table_record["updateId"] = serde_json::json!(request.key);
+                        table_record["revision"] = serde_json::json!(request.value.parse::<i32>().ok());
+                    }
                     post_on(hwnd,WM_RESULT,page,table_record.to_string());
                 }
                 let (state, label, detail) = match &outcome {
@@ -923,21 +1073,33 @@ impl Ui {
                             let sessions = &data["sessions"];
                             if let Some(error) = data["sessionWarning"].as_str() {
                                 report(format!("{computer}：软件扫描完成，但登录会话读取失败。{error}"));
-                            } else if !sessions.as_array().is_some_and(|rows| rows.iter().any(|row| row["state"] == "Active" && row["sessionId"].as_u64().is_some_and(|id| id > 0))) {
-                                report(format!("{computer}：软件扫描完成，目标电脑当前没有活动登录会话。"));
+                            } else if !sessions.as_array().is_some_and(|rows| rows.iter().any(win::logged_on_session)) {
+                                report(format!("{computer}：软件扫描完成，目标电脑当前没有仍登录的会话。"));
                             }
                         }
-                        report(format!("[{computer}] {label}，耗时 {} ms\r\n{}",start.elapsed().as_millis(),serde_json::to_string_pretty(&data).unwrap_or_default()));
+                        if operation == crate::powershell_task::OPERATION {
+                            report(crate::powershell_task::display(&data));
+                        } else if operation.starts_with("registry-editor-") || crate::windows_update::matches(&operation) {
+                            report(format!("[{computer}] {label}，耗时 {} ms · {}", start.elapsed().as_millis(), model::outcome_detail(&data)));
+                        } else {
+                            report(format!("[{computer}] {label}，耗时 {} ms\r\n{}",start.elapsed().as_millis(),serde_json::to_string_pretty(&data).unwrap_or_default()));
+                        }
                         if detail.is_some() { report(line); }
                     },
                     Err(_) => report(line),
                 }
-                });
+                }});
               }
             });
             let results=results.into_inner().unwrap();
-            for ((request,_,queued),result) in prepared.iter().zip(&results){
-                if result.is_none()&&queued.is_ok(){let _=crate::tasks::update(&request.id,"Cancelled","排队任务已取消，未执行。",None);}
+            for (((request,_,queued),result),computer) in prepared.iter().zip(&results).zip(&targets){
+                if result.is_none()&&queued.is_ok(){
+                    let detail="排队任务已取消，未执行。";
+                    let _=crate::tasks::update(&request.id,"Cancelled",detail,None);
+                    if operation == crate::windows_update::INSTALL {
+                        post_task_progress(hwnd,page,request,computer,"已取消",detail,None);
+                    }
+                }
             }
             let count = |state| results.iter().flatten().filter(|(outcome, _)| *outcome == state).count();
             let mut counts = vec![format!("成功 {}", count("Succeeded"))];
@@ -973,6 +1135,16 @@ unsafe extern "system" fn navigation_keys(window:HWND,message:u32,w:WPARAM,l:LPA
     if message==WM_NCDESTROY{RemoveWindowSubclass(window,Some(navigation_keys),id);}
     DefSubclassProc(window,message,w,l)
 }}
+fn post_task_progress(window: usize, page: usize, request: &Request, computer: &str, state: &str, detail: &str, data: Option<&serde_json::Value>) {
+    let mut row = serde_json::json!({"id":request.id,"computer":computer,"state":state,"operation":request.operation,"detail":detail,"data":data});
+    if request.operation == crate::windows_update::INSTALL {
+        row["updateId"] = serde_json::json!(request.key);
+        row["revision"] = serde_json::json!(request.value.parse::<i32>().ok());
+        row["updateTitle"] = serde_json::json!(request.arguments);
+    }
+    post_on(window, WM_PROGRESS, page, row.to_string());
+}
+
 fn post_on(window:usize,message:u32,page:usize,text:String) {
     let pointer=Box::into_raw(Box::new(text));
     if unsafe{PostMessageW(window as HWND,message,page,pointer as isize)}==0 {unsafe{drop(Box::from_raw(pointer));}}
@@ -1008,10 +1180,10 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                 if draw.CtlType==ODT_COMBOBOX{
                     let selected=draw.itemState&ODS_SELECTED!=0;
                     let disabled=draw.itemState&ODS_DISABLED!=0;
-                    let background=CreateSolidBrush(if selected{0x00f2edea}else{0xffffff});
+                    let background=CreateSolidBrush(if selected{theme::SELECTED}else{theme::WHITE});
                     FillRect(draw.hDC,&draw.rcItem,background);DeleteObject(background);
                     SetBkMode(draw.hDC,TRANSPARENT as i32);
-                    SetTextColor(draw.hDC,if disabled{0x00a7988e}else{0x00443730});
+                    SetTextColor(draw.hDC,if disabled{theme::MUTED}else{theme::INK});
                     if draw.itemID!=u32::MAX{
                         let length=SendMessageW(draw.hwndItem,CB_GETLBTEXTLEN,draw.itemID as usize,0);
                         if length>=0{
@@ -1022,9 +1194,9 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                         }
                     } else if draw.CtlID == SESSION as u32 && draw.itemState & ODS_COMBOBOXEDIT != 0 {
                         let hint = if ui.sessions.is_empty() {
-                            "尚无活动会话，请检测登录会话"
+                            "请先检测登录会话"
                         } else {
-                            "请选择活动登录会话"
+                            "请选择登录会话"
                         };
                         let mut rect = draw.rcItem;
                         rect.left += (6.0 * ui.scale).round() as i32;
@@ -1037,9 +1209,14 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                 if matches!(draw.CtlID,id if id==NAV as u32||id==NAV_MAINTENANCE as u32) {
                     if draw.itemID==u32::MAX{return 1;}
                     let selected=draw.itemState&ODS_SELECTED!=0;
-                    let background=CreateSolidBrush(if selected{0x00f2edea}else{0x00faf9f7});
+                    let background=CreateSolidBrush(if selected{theme::SELECTED}else{theme::SIDEBAR});
                     FillRect(draw.hDC,&draw.rcItem,background);DeleteObject(background);
-                    SetTextColor(draw.hDC,if selected{0x00342a24}else{0x00798870});
+                    if selected {
+                        let mut stripe = draw.rcItem; stripe.right = stripe.left + (3.0 * ui.scale).round() as i32;
+                        let accent = CreateSolidBrush(theme::ACCENT);
+                        FillRect(draw.hDC,&stripe,accent);DeleteObject(accent);
+                    }
+                    SetTextColor(draw.hDC,if selected{theme::ACCENT_PRESSED}else{theme::INK});
                     SetBkMode(draw.hDC,TRANSPARENT as i32);
                     let mut label=vec![0u16;256];SendMessageW(draw.hwndItem,LB_GETTEXT,draw.itemID as usize,label.as_mut_ptr() as isize);
                     let mut rect=draw.rcItem;rect.left+=(14.0*ui.scale) as i32;
@@ -1049,15 +1226,18 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                 }
                 if draw.CtlType==ODT_BUTTON {
                     let enabled=IsWindowEnabled(draw.hwndItem)!=0;
-                    let primary=draw.CtlID==RUN as u32&&ui.page!=4;
+                    let primary=(draw.CtlID==RUN as u32&&ui.page!=4&&ui.page!=maintenance::UPDATE_PAGE)
+                        || draw.CtlID==maintenance::INSTALL_UPDATE as u32
+                        || draw.CtlID==maintenance::INSTALL_ALL_UPDATES as u32
+                        || (draw.CtlID==TASK_CENTER as u32&&ui.page==11);
                     let pressed=draw.itemState&ODS_SELECTED!=0;
-                    let background=CreateSolidBrush(if !enabled{0x00f0eeeb}else if primary{if pressed{0x0043342d}else{0x0058463c}}else{0x00ffffff});
-                    let border=CreatePen(PS_SOLID,1,if primary{0x0058463c}else{0x00eae5e2});
+                    let background=CreateSolidBrush(if !enabled{theme::CANVAS}else if primary{if pressed{theme::ACCENT_PRESSED}else{theme::ACCENT}}else if pressed{theme::SELECTED}else{theme::WHITE});
+                    let border=CreatePen(PS_SOLID,1,if enabled&&primary{theme::ACCENT}else{theme::BORDER});
                     let old_brush=SelectObject(draw.hDC,background);
                     let old_pen=SelectObject(draw.hDC,border);
                     RoundRect(draw.hDC,draw.rcItem.left,draw.rcItem.top,draw.rcItem.right,draw.rcItem.bottom,10,10);
                     SelectObject(draw.hDC,old_brush);SelectObject(draw.hDC,old_pen);DeleteObject(background);DeleteObject(border);
-                    SetTextColor(draw.hDC,if !enabled{0x00a7988e}else if primary{0x00ffffff}else{0x00443730});
+                    SetTextColor(draw.hDC,if !enabled{theme::MUTED}else if primary{theme::WHITE}else{theme::INK});
                     SetBkMode(draw.hDC,TRANSPARENT as i32);
                     let mut label=vec![0u16;GetWindowTextLengthW(draw.hwndItem) as usize+1];
                     GetWindowTextW(draw.hwndItem,label.as_mut_ptr(),label.len() as i32);
@@ -1073,10 +1253,10 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                 FillRect(w as HDC,&rect,GetStockObject(WHITE_BRUSH));
                 if ui.page==4{
                     let mut body=rect;body.left=(224.0*ui.scale) as i32;body.top=(88.0*ui.scale) as i32;
-                    let brush=CreateSolidBrush(0x00f8f7f7);FillRect(w as HDC,&body,brush);DeleteObject(brush);
+                    let brush=CreateSolidBrush(theme::CANVAS);FillRect(w as HDC,&body,brush);DeleteObject(brush);
                 }
                 rect.right=(205.0*ui.scale) as i32;
-                let sidebar=CreateSolidBrush(0x00faf9f7);
+                let sidebar=CreateSolidBrush(theme::SIDEBAR);
                 FillRect(w as HDC,&rect,sidebar);DeleteObject(sidebar);
                 1
             },
@@ -1086,9 +1266,12 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                 if control!=ui.handle(LOG) {
                     let sidebar=GetParent(control)!=ui.canvas&&!matches!(control,handle if handle==ui.handle(TITLE)||handle==ui.handle(529));
                     let dark=ui.page==11&&[828,829,870,871].iter().any(|id|control==ui.handle(*id));
-                    SetTextColor(dc,if dark{0xffffff}else{0x00443730});
+                    let id=GetDlgCtrlID(control);
+                    let update_panel=matches!(id,maintenance::UPDATE_CONTEXT|maintenance::UPDATE_TITLE|maintenance::UPDATE_DETAIL);
+                    let muted=matches!(id,502|526|530|529|HINT|maintenance::UPDATE_DETAIL);
+                    SetTextColor(dc,if dark{theme::WHITE}else if muted{theme::MUTED}else{theme::INK});
                     SetBkMode(dc,TRANSPARENT as i32);
-                    let color=if dark{0x002d2118}else if sidebar{0x00faf9f7}else if ui.page==4&&GetParent(control)==ui.canvas{canvas::background(ui.page)}else{0xffffff};
+                    let color=if dark{theme::NIGHT}else if sidebar{theme::SIDEBAR}else if update_panel{theme::PANEL}else{theme::WHITE};
                     SetBkColor(dc,color);SetDCBrushColor(dc,color);
                     return GetStockObject(DC_BRUSH) as isize;
                 }
@@ -1140,6 +1323,7 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                     ui.invalidate_suggestions();ui.update_execution_mode();
                 }
                 else if id==SOFTWARE_SEARCH&&notification==EN_CHANGE{ui.refresh_results();}
+                else if id==maintenance::ROOT&&notification==CBN_SELCHANGE{ui.registry_root();}
                 else if (id==DESTINATION_PRESET&&notification==CBN_SELCHANGE)||(matches!(id,LOCAL_SOURCE|REMOTE_SOURCE)&&notification==BN_CLICKED){ui.invalidate_suggestions();ui.layout();}
                 else if matches!(id,EXISTING|UPLOAD_PACKAGE)&&notification==BN_CLICKED {
                     SendMessageW(ui.handle(EXISTING),BM_SETCHECK,if id==EXISTING{BST_CHECKED}else{BST_UNCHECKED} as usize,0);
@@ -1158,12 +1342,25 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                 else if matches!(id,ELEVATION_ADVANCED|ELEVATION_MANAGE)&&notification==BN_CLICKED{ui.layout();}
                 else if notification==BN_CLICKED {
                     match id {
+                        RUN if ui.page==POWERSHELL_PAGE && !ui.busy=>{
+                            if let Some(path) = dialog(ui.window, false, "选择要执行的 PowerShell 脚本", "PowerShell 脚本 (*.ps1)\0*.ps1\0\0") {
+                                ui.launch_operation(Some(crate::powershell_task::OPERATION), None, Vec::new(), Some(path));
+                            }
+                        },
                         RUN=>ui.launch(None),
+                        maintenance::GROUP_APPLY=>ui.launch(Some(crate::local_groups::ADD)),
+                        maintenance::REGISTRY_PERMISSIONS=>ui.launch_operation(Some(crate::registry_editor::PERMISSIONS), None, Vec::new(), None),
+                        maintenance::UP=>ui.registry_up(),
+                        maintenance::EDIT=>ui.registry_open_selected(false),
+                        maintenance::DELETE_REGISTRY_VALUE=>ui.registry_open_selected(true),
+                        maintenance::INSTALL_UPDATE=>ui.install_selected_updates(false),
+                        maintenance::INSTALL_ALL_UPDATES=>ui.install_selected_updates(true),
                         SECONDARY=>match ui.page{
                             1=>ui.browse_folder(),
                             3=>ui.export_inventory(),4=>ui.launch(Some("registry-set")),8=>ui.launch(Some("security-clear")),
                             7=>ui.launch(Some("bcu-uninstall")),10=>ui.launch(Some("elevation-preview")),11=>ui.retry_selected(),
                             5=>ui.launch(Some("connection-repair")),
+                            maintenance::UPDATE_PAGE=>ui.launch(Some(crate::windows_update::OPTIONAL)),
                             9=>{if let Ok(path)=crate::tasks::data_directory(){let _=std::process::Command::new("explorer.exe").arg(path.join("Diagnostics")).spawn();}},
                             _=>()
                         },
@@ -1188,6 +1385,7 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                             }
                         },
                         CLEAR_DIAGNOSTICS=>{if !ui.busy{ui.records[5].clear();ui.logs[5].clear();ui.refresh_results();ui.refresh_log();ui.set(STATUS,"已清空检测结果。");}},
+                        RUN_POWERSHELL=>ui.select_page(POWERSHELL_PAGE),
                         OPEN_BUNDLE=>ui.open_bundle(false),OPEN_BUNDLE_FOLDER=>ui.open_bundle(true),
                         ELEVATION_BROWSE=>ui.browse_remote(ELEVATION_PATH,false,false),
                         ELEVATION_LIST=>ui.launch(Some("elevation-list")),ELEVATION_DISCOVER=>ui.launch(Some("elevation-discover")),
@@ -1235,7 +1433,19 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                         SendMessageW(ui.handle(ELEVATION_CANDIDATE),CB_SETCURSEL,usize::MAX,0);
                     }
                     if operation=="bcu-uninstall" { if let Some(items)=data["data"]["junkItems"].as_array(){ui.junk_host=data["computer"].as_str().unwrap_or_default().into();ui.junk_items=items.clone();ui.review_pending=!items.is_empty();} }
-                    if operation=="bcu-scan" && data["data"]["applications"].is_array(){
+                    if w == maintenance::UPDATE_PAGE as usize && crate::windows_update::matches(operation) {
+                        ui.update_receipt(data);
+                    }else if matches!(operation, crate::registry_editor::PERMISSIONS | crate::registry_editor::WRITE_PERMISSIONS) {
+                        if w == maintenance::REGISTRY_PAGE as usize && !ui.closing {
+                            if operation == crate::registry_editor::PERMISSIONS {
+                                ui.registry_security_pending = Some(data);
+                            } else if let Some(detail) = data["detail"].as_str() {
+                                ui.append_on(w, detail.to_owned());
+                            }
+                        }
+                    }else if operation.starts_with("registry-editor-") && data["data"]["entries"].is_array(){
+                        if w == maintenance::REGISTRY_PAGE as usize { ui.registry_receipt(&data); }
+                    }else if operation=="bcu-scan" && data["data"]["applications"].is_array(){
                         let applications = data["data"]["applications"].as_array().unwrap();
                         ui.records[w as usize].retain(|row|row["id"]!=data["id"]);
                         for app in applications {
@@ -1291,6 +1501,11 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                     if w==7&&matches!(data["operation"].as_str(),Some("bcu-uninstall"|"bcu-delete-junk")){return 0;}
                     if w==5&&data["operation"]=="connection-repair"{return 0;}
                     if w==10&&data["operation"].as_str().is_some_and(|operation|operation.starts_with("elevation-")){return 0;}
+                    if w == maintenance::UPDATE_PAGE as usize && data["operation"].as_str().is_some_and(crate::windows_update::matches) {
+                        ui.update_progress(&data);
+                        if ui.page == maintenance::UPDATE_PAGE { ui.refresh_results(); }
+                        return 0;
+                    }
                     if let Some(row)=ui.records[w as usize].iter_mut().find(|row|row["id"]==data["id"]){*row=data;}else{ui.records[w as usize].push(data);}
                     if ui.page as usize==w as usize&&ui.page!=11{ui.refresh_results();}
                     if ui.page==11{ui.load_history();}
@@ -1298,13 +1513,29 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
             },
             WM_NOTIFY=>{
                 let notification=&*(l as *const NMHDR);
+                if ui.page == maintenance::REGISTRY_PAGE && notification.idFrom == maintenance::REGISTRY_TREE as usize
+                    && matches!(notification.code, NM_DBLCLK | NM_RCLICK) {
+                    ui.registry_tree_action(notification.code == NM_RCLICK);
+                    return 1;
+                }
+                if matches!(notification.idFrom as i32,RESULT_TABLE|DETAIL_TABLE) && notification.code==NM_CUSTOMDRAW {
+                    return theme::table_draw(&mut *(l as *mut NMLVCUSTOMDRAW));
+                }
                 if notification.idFrom==RESULT_TABLE as usize&&notification.code==LVN_COLUMNCLICK{
                     let click=&*(l as *const NMLISTVIEW);if click.iSubItem>=0{ui.sort_results(click.iSubItem as usize);}return 0;
                 }
                 if notification.idFrom==DETAIL_TABS as usize&&notification.code==TCN_SELCHANGE{ui.layout();ui.show_inventory_details();}
                 if notification.idFrom==RESULT_TABLE as usize&&notification.code==LVN_ITEMCHANGED&&ui.page==3{ui.show_inventory_details();}
+                if notification.idFrom==RESULT_TABLE as usize && notification.code==LVN_ITEMCHANGED && ui.page==maintenance::UPDATE_PAGE {
+                    let item = &*(l as *const NMLISTVIEW);
+                    if item.uNewState & LVIS_SELECTED != 0 && item.uOldState & LVIS_SELECTED == 0 { ui.preview_selected_update(); }
+                }
                 if notification.idFrom==RESULT_TABLE as usize && notification.code==NM_DBLCLK {
-                    if ui.page == 7 {
+                    if ui.page == maintenance::REGISTRY_PAGE {
+                        let clicked = (*(l as *const NMITEMACTIVATE)).iItem;
+                        let selected = SendMessageW(ui.handle(RESULT_TABLE), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                        if clicked >= 0 && selected == clicked as isize { ui.registry_open_selected(false); }
+                    } else if ui.page == 7 {
                         let clicked = (*(l as *const NMITEMACTIVATE)).iItem;
                         let selected = SendMessageW(ui.handle(RESULT_TABLE), LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                         if clicked >= 0 && selected == clicked as isize {
@@ -1326,11 +1557,19 @@ unsafe extern "system" fn procedure(window:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRES
                     return 0;
                 }
                 ui.statuses[w as usize] = format!("{text} · 总耗时 {elapsed:.1} 秒");
+                if w == maintenance::UPDATE_PAGE as usize && ui.text(maintenance::UPDATE_CONTEXT).starts_with("检查") {
+                    ui.update_card("Windows 更新", "检查已结束", &text);
+                }
                 if ui.page as usize == w as usize { ui.set(STATUS, &ui.statuses[w as usize]); }
                 ui.append_on(w as usize, text);
                 for id in [SECONDARY,THIRD,SESSIONS]{EnableWindow(ui.handle(id),1);}
                 EnableWindow(ui.handle(CANCEL),0);
                 ui.layout();
+                if w == maintenance::REGISTRY_PAGE as usize {
+                    if let Some(result) = ui.registry_security_pending.take() {
+                        if ui.page == maintenance::REGISTRY_PAGE { ui.registry_security_result(&result); }
+                    }
+                }
                 if ui.page==7&&ui.review_pending {ui.review_pending=false;ui.review_junk();}
                 if ui.page==10&&ui.approve_pending {ui.approve_pending=false;ui.approve_preview();}
                 0
@@ -1365,13 +1604,19 @@ pub fn run()->Result<()> {
         if RegisterClassW(&wc)==0{return Err(win::error("注册原生窗口失败"));}
         let font=CreateFontW((-13.0*scale) as i32,0,0,0,400,0,0,0,DEFAULT_CHARSET as u32,0,0,CLEARTYPE_QUALITY as u32,0,wide("Microsoft YaHei UI").as_ptr());
         let title_font=CreateFontW((-25.0*scale) as i32,0,0,0,600,0,0,0,DEFAULT_CHARSET as u32,0,0,CLEARTYPE_QUALITY as u32,0,wide("Microsoft YaHei UI").as_ptr());
-        let mut ui=Box::new(Ui{suggestions:Default::default(),guidance:Default::default(),window:null_mut(),canvas:null_mut(),layout_in_progress:Cell::new(false),controls:Vec::new(),font,title_font,page:0,busy:false,closing:false,cancel:Arc::new(AtomicBool::new(false)),logs:std::array::from_fn(|_| String::new()),statuses:std::array::from_fn(|_| "任务结果 · 就绪".into()),batches:Default::default(),scale,started:Instant::now(),sessions:Vec::new(),inventory:Vec::new(),records:std::array::from_fn(|_|Vec::new()),history:Vec::new(),junk_host:String::new(),junk_items:Vec::new(),junk_selection:Vec::new(),review_pending:false,elevation_preview:None,approve_pending:false,retry_request:None,page_state:Default::default(),_not_send:Cell::new(())});
+        let mut ui=Box::new(Ui{suggestions:Default::default(),guidance:Default::default(),window:null_mut(),canvas:null_mut(),layout_in_progress:Cell::new(false),controls:Vec::new(),font,title_font,page:0,busy:false,closing:false,cancel:Arc::new(AtomicBool::new(false)),logs:std::array::from_fn(|_| String::new()),statuses:std::array::from_fn(|_| "任务结果 · 就绪".into()),batches:Default::default(),scale,started:Instant::now(),sessions:Vec::new(),inventory:Vec::new(),records:std::array::from_fn(|_|Vec::new()),history:Vec::new(),junk_host:String::new(),junk_items:Vec::new(),junk_selection:Vec::new(),review_pending:false,elevation_preview:None,approve_pending:false,retry_request:None,page_state:Default::default(),registry_tree_context:None,registry_security_pending:None,_not_send:Cell::new(())});
         let window=CreateWindowExW(0,class.as_ptr(),wide(WINDOW_TITLE).as_ptr(),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,(1180.0*scale) as i32,(910.0*scale) as i32,null_mut(),null_mut(),instance,(&mut *ui as *mut Ui).cast());
         if window.is_null(){return Err(win::error("创建原生窗口失败"));}
         ShowWindow(window,SW_SHOW);UpdateWindow(window);
         let mut message=zeroed();
-        while GetMessageW(&mut message,null_mut(),0,0)>0 {if IsDialogMessageW(window,&message)==0 {TranslateMessage(&message);DispatchMessageW(&message);}}
+        while GetMessageW(&mut message,null_mut(),0,0)>0 {
+            if message.message == WM_KEYDOWN && message.wParam == 0x0D && message.hwnd == ui.handle(maintenance::PATH) {
+                PostMessageW(window, WM_COMMAND, RUN as usize, ui.handle(RUN) as isize);
+                continue;
+            }
+            if IsDialogMessageW(window,&message)==0 {TranslateMessage(&message);DispatchMessageW(&message);}
+        }
         DeleteObject(font);DeleteObject(title_font);Ok(())
     }
 }

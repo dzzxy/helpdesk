@@ -80,6 +80,8 @@ pub struct Request {
     #[serde(default)]
     pub sha256: String,
     pub session: u32,
+    #[serde(default)]
+    pub session_account: String,
     pub timeout: u32,
     pub existing: bool,
     #[serde(default)]
@@ -88,6 +90,8 @@ pub struct Request {
     #[serde(default = "default_registry_view")]
     pub registry_view: u32,
     pub value: String,
+    #[serde(default)]
+    pub registry_edit: crate::registry_editor::Edit,
     #[serde(default)]
     pub inventory: crate::inventory::Selection,
     #[serde(default)]
@@ -103,8 +107,9 @@ impl Default for Request {
     fn default() -> Self {
         Self { id: new_id(), operation: "sessions".into(), account: String::new(),
             source: String::new(), destination: String::new(), arguments: String::new(), sha256: String::new(),
-            session: 0, timeout: 1800, existing: false, conflict: ConflictPolicy::Stop,
+            session: 0, session_account: String::new(), timeout: 1800, existing: false, conflict: ConflictPolicy::Stop,
             key: "HKLM\\SOFTWARE".into(), registry_view: default_registry_view(), value: "1".into(),
+            registry_edit: Default::default(),
             inventory: crate::inventory::Selection::default(), logs: crate::logs::Options::default(),elevation:Default::default(),bcu:Default::default(),distribution:Default::default(),install:Default::default() }
     }
 }
@@ -172,6 +177,19 @@ impl Request {
             "elevation-list"|"elevation-preview"|"elevation-discover"|"elevation-create"|"elevation-approve"|"elevation-revoke"|"elevation-logs"=>(),
             "bcu-scan"|"bcu-uninstall"|"bcu-delete-junk"|"resolve-folders"=>(),
             "connection-repair"=>(),
+            crate::local_groups::CHECK | crate::local_groups::ADD => crate::local_groups::validate(self)?,
+            crate::powershell_task::OPERATION => {
+                if self.sha256.len() != 64 || !self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err("请重新选择并核对脚本。".into());
+                }
+            },
+            "policy-update" if matches!(self.value.as_str(), "computer" | "both") => (),
+            crate::windows_update::CHECK | crate::windows_update::OPTIONAL => (),
+            crate::windows_update::INSTALL => crate::windows_update::validate_selection(self)?,
+            "registry-editor-browse" | crate::registry_editor::PERMISSIONS => crate::registry_editor::validate_path(&self.key, self.registry_view)?,
+            crate::registry_editor::WRITE_PERMISSIONS => crate::registry_editor::validate_permission_edit(self)?,
+            "registry-editor-write" => crate::registry_editor::validate_edit(self)?,
+            "registry-editor-delete" => crate::registry_editor::validate_existing_value(self)?,
             "registry-set" => { dword(&self.value)?; },
             "registry-browse" => {
                 let k = self.key.to_uppercase();

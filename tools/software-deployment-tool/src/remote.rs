@@ -61,8 +61,21 @@ pub fn execute(computer: &str, credentials: &Credentials, request: &Request, rep
 }
 pub fn execute_with_source(computer:&str,credentials:&Credentials,source_credentials:Option<&Credentials>,request:&Request,report:&Reporter,cancelled:&AtomicBool,progress:Option<&(dyn Fn(Value)+Sync)>)->Result<Value>{
     request.validate()?; model::host(computer)?;
+    if request.operation == crate::powershell_task::OPERATION {
+        report(format!("{computer}：正在通过 WinRM 5985 执行 PowerShell…"));
+        return crate::powershell_task::execute(computer, credentials, request, cancelled);
+    }
     if request.operation=="connection-repair"{return crate::repair::execute(computer,credentials,request,report,cancelled);}
     let _identity = NetworkIdentity::new(credentials)?;
+    if request.operation == crate::registry_editor::WRITE_PERMISSIONS {
+        return crate::registry_editor::write_permissions_remote(computer,request,cancelled);
+    }
+    if request.operation == crate::registry_editor::PERMISSIONS && crate::registry_editor::editable_permissions(&request.key) {
+        return crate::registry_editor::read_permissions_remote(computer,request);
+    }
+    if matches!(request.operation.as_str(), crate::local_groups::CHECK | crate::local_groups::ADD) {
+        return crate::local_groups::run(computer,request,cancelled);
+    }
     if request.operation == "sessions" {
         report(format!("{computer}：通过 WTS 只读查询会话…"));
         return win::sessions(Some(computer));
@@ -71,33 +84,17 @@ pub fn execute_with_source(computer:&str,credentials:&Credentials,source_credent
     let mut remote_request = request.clone();
     if request.operation.starts_with("elevation-") && matches!(request.operation.as_str(),"elevation-preview"|"elevation-discover"|"elevation-create"|"elevation-approve"){
         let sessions=win::sessions(Some(computer))?;
-        let available:Vec<_>=sessions.as_array().into_iter().flatten().filter(|row|row["state"]=="Active"
-            &&(request.session==0||row["sessionId"]==request.session)).collect();
-        let user=match available.as_slice(){
-            [user]=>user["account"].as_str().ok_or("无法读取目标用户。")?,
-            _=>return Err("请检测并选择目标电脑的活动登录用户。".into())
-        };
+        let user = win::find_selected_session(&sessions, request)?["account"].as_str().ok_or("无法读取目标用户。")?;
+        if request.operation == "elevation-approve" && !request.elevation.user_account.eq_ignore_ascii_case(user) {
+            return Err("所选会话与授权预览中的用户不同，请重新预览。".into());
+        }
         remote_request.elevation.user_account=user.into();
     }
-    if matches!(request.operation.as_str(), "install" | "run" | "bcu-uninstall") && request.session == 0 {
+    if matches!(request.operation.as_str(), "install" | "run" | "bcu-uninstall") {
         let sessions = win::sessions(Some(computer))?;
-        let active: Vec<_> = sessions.as_array().into_iter().flatten()
-            .filter(|row| row["state"] == "Active")
-            .filter_map(|row| {
-                let id = u32::try_from(row["sessionId"].as_u64()?).ok()?;
-                (id != 0).then_some((id, row))
-            })
-            .collect();
-        match active.as_slice() {
-            [(session, row)] => {
-                remote_request.session = *session;
-                if let Some(progress) = progress {
-                    progress(json!({"interactiveSession": row}));
-                }
-            }
-            [] => return Err("目标机没有活动登录会话。".into()),
-            _ => return Err("目标机有多个活动会话，请单独检测这台电脑并选择会话。".into()),
-        }
+        win::require_active_session(&sessions, request)?;
+        let row = win::find_selected_session(&sessions, request)?;
+        remote_request.session_account = row["account"].as_str().unwrap_or_default().into();
     }
     if cancelled.load(Ordering::Relaxed) { return Err("已取消。".into()); }
     report(format!("{computer}：连接 ADMIN$ / SCM，准备原生 Rust 一次性组件…"));
@@ -257,7 +254,7 @@ pub fn execute_with_source(computer:&str,credentials:&Credentials,source_credent
     }
 }
 
-fn decode_result(bytes: &[u8], id: &str) -> Result<Value> {
+pub(crate) fn decode_result(bytes: &[u8], id: &str) -> Result<Value> {
     let v: Value = serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
     if v["id"].as_str() != Some(id) { return Err("任务回执 ID 不匹配。".into()); }
     if v["success"] == true { Ok(v["data"].clone()) }

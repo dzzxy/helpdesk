@@ -23,6 +23,9 @@ pub(super) const REPAIR_NETWORK:i32=720;
 pub(super) const DETAIL_OVERVIEW:i32=724;
 pub(super) const BCU_LICENSE:i32=721;
 pub(super) const CLEAR_DIAGNOSTICS:i32=723;
+pub(super) const POWERSHELL_PAGE:i32=15;
+pub(super) const RUN_POWERSHELL:i32=886;
+const POWERSHELL_OUTPUT:i32=887;
 pub(super) const OPEN_BUNDLE:i32=725;
 pub(super) const OPEN_BUNDLE_FOLDER:i32=726;
 pub(super) const DISPLAY_NAME:i32=730;
@@ -96,6 +99,8 @@ impl Ui{
         for count in ["1","2","4","8"]{SendMessageW(self.handle(LOG_CONCURRENCY),CB_ADDSTRING,0,wide(count).as_ptr() as isize);}SendMessageW(self.handle(LOG_CONCURRENCY),CB_SETCURSEL,2,0);
         self.add(LOG_OPTIONS+8,"BUTTON","Security 日志（敏感）",WS_TABSTOP|BS_AUTOCHECKBOX as u32,236,0,1,1,9);
         for (id,label,page) in [(BCU_LICENSE,"查看许可",7),(CLEAR_DIAGNOSTICS,"清空结果",5),(OPEN_BUNDLE,"打开诊断包",9),(OPEN_BUNDLE_FOLDER,"打开所在目录",9)]{self.add(id,"BUTTON",label,WS_TABSTOP|BS_PUSHBUTTON as u32,236,0,1,1,page);}
+        self.add(RUN_POWERSHELL,"BUTTON","打开远程 PowerShell",WS_TABSTOP|BS_PUSHBUTTON as u32,236,0,1,1,5);
+        self.add(POWERSHELL_OUTPUT,"STATIC","输出和错误",SS_LEFT,236,0,1,1,POWERSHELL_PAGE);
         for (id,label,page) in [(813,"并发电脑数",9),(814,"单机超时（分钟）",3),(815,"采集内容（默认全部）",3),(816,"电脑资产概览",3),(817,"诊断场景（可多选）",9),(818,"诊断包内容（可单项或全部）",9),(819,"实时诊断任务",9),(820,"Windows Security 日志维护",8),(821,"清理 Security 日志并设置为按需覆盖事件（旧事件优先），保持容量不变；不保存 EVTX。",8),(822,"维护任务",8)]{
             self.add(id,"STATIC",label,SS_LEFT,236,0,1,1,page);
         }
@@ -107,11 +112,11 @@ impl Ui{
         for id in [ROLLBACK_COMMAND,ROLLBACK_ARGUMENTS]{self.add(id,"EDIT","",WS_TABSTOP|ES_AUTOHSCROLL as u32,236,0,1,1,0);}
         self.add(UPLOAD_PACKAGE,"BUTTON","从管理机上传",WS_TABSTOP|BS_AUTOCHECKBOX as u32,236,0,1,1,0);SendMessageW(self.handle(UPLOAD_PACKAGE),BM_SETCHECK,BST_CHECKED as usize,0);
         for (id,text) in [(823,"软件名称（可选）"),(824,"使用上方管理员账号运行安装器；请在安装器中选择“所有用户”。默认给目标登录用户补建桌面快捷方式。"),(825,"高级选项（失败回滚）"),(826,"源文件位置"),(827,"执行参数")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,0);}
-        for (id,text) in [(870,"LIVE REMOTE WORK QUEUE"),(871,"0  ACTIVE"),(872,"任务在切换页面后持续运行；重启后孤立的未完成任务标记为管理端已中断。")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,11);}
+        for (id,text) in [(870,"远程任务"),(871,"0 项进行中"),(872,"任务切换页面后继续运行。双击任务查看结果。")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,11);}
         self.add(TASK_HISTORY,"BUTTON","打开历史目录",WS_TABSTOP|BS_PUSHBUTTON as u32,236,0,1,1,11);
         for (id,text) in [(828,"统一任务中心"),(829,"跨模块查看、取消和追溯远程任务；同一电脑的软件变更自动串行。"),(830,"执行轨道")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,11);}
         for (id,text) in [(831,"1  目标"),(832,"2  会话"),(833,"3  安装包"),(834,"4  执行"),(835,"新建部署任务"),(836,"目标与会话"),(837,"目标交互用户"),(838,"执行前检查"),(839,"实时任务队列"),(840,"执行前会检查目标连接、管理员凭据和安装包路径。"),(841,"回滚程序"),(842,"回滚参数")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,0);}
-        for (id,text) in [(843,"让用户一键启动所需软件"),(844,"选择目标电脑与软件，为用户创建管理员启动入口。"),(845,"连接目标电脑"),(846,"选择要授权的软件"),(847,"创建时将自动识别登录用户。"),(848,"首次创建会配置目标电脑的提权服务，并保存管理员运行凭据。"),(849,"软件候选入口（多个候选时手动选择）")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,10);}
+        for (id,text) in [(843,"让用户一键启动所需软件"),(844,"选择目标电脑与软件，为用户创建管理员启动入口。"),(845,"连接目标电脑"),(846,"选择要授权的软件"),(847,"快捷方式将放到所选用户的桌面。"),(848,"首次创建会配置目标电脑的提权服务，并保存管理员运行凭据。"),(849,"软件候选入口（多个候选时手动选择）")]{self.add(id,"STATIC",text,SS_LEFT,236,0,1,1,10);}
         for (id,text) in [(ELEVATION_BROWSE,"浏览软件"),(ELEVATION_DISCOVER,"查找软件入口"),(ELEVATION_LIST,"刷新授权列表")]{self.add(id,"BUTTON",text,WS_TABSTOP|BS_PUSHBUTTON as u32,236,0,1,1,10);}
         for (id,text) in [(ELEVATION_ADVANCED,"高级选项和软件详情"),(ELEVATION_MANAGE,"已有授权管理")]{self.add(id,"BUTTON",text,WS_TABSTOP|BS_AUTOCHECKBOX as u32,236,0,1,1,10);}
         self.add(ELEVATION_FILTER,"EDIT","",WS_TABSTOP|ES_AUTOHSCROLL as u32,236,0,1,1,10);
@@ -242,6 +247,35 @@ impl Ui{
         place(513,left+width-242,120,100,28);place(TIMEOUT,left+width-242,150,100,38);place(RUN,left+width-128,150,128,38);place(SECONDARY,left+width-128,198,128,38);
         place(HINT,left,262,width,36);place(STATUS,left,310,width,26);place(RESULT_TABLE,left,350,width,(bottom-420).max(180));
         place(CLEAR_DIAGNOSTICS,left+width-140,bottom-48,140,36);place(CANCEL,left+width-278,bottom-48,125,36);
+        place(RUN_POWERSHELL,left,bottom-48,184,36);
+    }}
+    pub(super) unsafe fn layout_powershell(&self, rect:&RECT){unsafe{
+        let px=|n:i32|(n as f64*self.scale).round() as i32;
+        let left=241;
+        let width=((rect.right as f64/self.scale) as i32-left-36).max(720);
+        let bottom=(rect.bottom as f64/self.scale) as i32;
+        let cell=(width-142)/3;
+        for control in self.controls.iter().filter(|control| GetParent(control.handle)==self.canvas) {
+            ShowWindow(control.handle,SW_HIDE);
+        }
+        let place=|id,x,y,w,h|{
+            canvas::move_control(self,self.handle(id),px(x),px(y),px(w),px(h));
+            ShowWindow(self.handle(id),SW_SHOW);
+        };
+        for (index,(label,control)) in [(505,TARGET),(506,ACCOUNT),(507,PASSWORD)].into_iter().enumerate() {
+            let x=left+index as i32*(cell+12);
+            place(label,x,116,cell,22);
+            place(control,x,146,cell,if control==ACCOUNT{195}else{38});
+        }
+        place(513,left+width-106,116,106,22);
+        place(TIMEOUT,left+width-106,146,106,38);
+        place(HINT,left,198,width,40);
+        place(RUN,left,252,185,36);
+        place(CANCEL,left+width-110,252,110,36);
+        place(STATUS,left+198,257,width-322,25);
+        place(RESULT_TABLE,left,319,width,110);
+        place(POWERSHELL_OUTPUT,left,447,width,24);
+        place(LOG,left,478,width,(bottom-498).max(160));
     }}
     pub(super) unsafe fn layout_install(&self,rect:&RECT){unsafe{
         let px=|n:i32|(n as f64*self.scale).round() as i32;let bottom=(rect.bottom as f64/self.scale) as i32;
@@ -276,18 +310,27 @@ impl Ui{
         self.set(RUN,"刷新任务");self.set(CANCEL,"取消所选任务");EnableWindow(self.handle(CANCEL),1);
     }}
     pub(super) unsafe fn layout_elevation(&self,rect:&RECT){unsafe{
-        let px=|n:i32|(n as f64*self.scale).round() as i32;let left=237;let width=((rect.right as f64/self.scale) as i32-left-32).min(1080).max(680);let cell=(width-32)/3;
+        let px=|n:i32|(n as f64*self.scale).round() as i32;let left=237;let width=((rect.right as f64/self.scale) as i32-left-32).min(1080).max(680);let cell=(width-72)/3;
         for control in self.controls.iter().filter(|control|GetParent(control.handle)==self.canvas||matches!(control.id,TITLE|529)){ShowWindow(control.handle,SW_HIDE);}
         let place=|id,x,y,w,h|{canvas::move_control(self,self.handle(id),px(x),px(y),px(w),px(h));ShowWindow(self.handle(id),SW_SHOW);};
         place(529,225,10,width,20);place(TITLE,225,34,width-150,36);place(843,left,116,width,34);place(844,left,158,width,28);place(845,left+22,214,width-44,24);
-        for (label,control,index) in [(505,TARGET,0),(506,ACCOUNT,1),(507,PASSWORD,2)]{let x=left+22+index*(cell+16);place(label,x,252,cell-16,24);place(control,x,284,cell-16,if control==ACCOUNT{200}else{42});}
+        for (label,control,index) in [(505,TARGET,0),(506,ACCOUNT,1),(507,PASSWORD,2)]{let x=left+22+index*(cell+14);place(label,x,252,cell,24);place(control,x,284,cell,if control==ACCOUNT{200}else{42});}
         place(REMEMBER_CREDENTIALS,left+22,344,width-44,28);place(846,left+22,414,width-44,24);place(ELEVATION_PATH,left+22,452,width-158,42);place(ELEVATION_BROWSE,left+width-124,452,102,42);
-        place(512,left+34,526,72,24);place(SESSION,left+112,518,width-146,200);place(847,left+22,568,width-44,28);place(RUN,left+22,618,214,44);place(848,left+22,682,width-44,38);place(STATUS,left,742,width,36);
+        let inset = left + 22;
+        let content = width - 44;
+        place(512, inset, 516, content, 24);
+        place(SESSION, inset, 546, content, 200);
+        place(SESSIONS, inset, 591, content, 38);
+        place(847, inset, 641, content, 28);
+        place(RUN, inset, 691, 214, 44);
+        place(848, inset, 755, content, 38);
+        place(STATUS, left, 815, width, 36);
         let receipt_height = self.elevation_receipt_height();
-        if receipt_height > 0 { place(ELEVATION_RECEIPT, left, 780, width, receipt_height - 10); }
-        place(ELEVATION_ADVANCED,left,802 + receipt_height,width,28);let mut y=846 + receipt_height;
+        if receipt_height > 0 { place(ELEVATION_RECEIPT, left, 853, width, receipt_height - 10); }
+        place(ELEVATION_ADVANCED, left, 875 + receipt_height, width, 28);
+        let mut y = 919 + receipt_height;
         if self.checked(ELEVATION_ADVANCED){
-            for (id,x,w) in [(SESSIONS,left,150),(SAVE_ACCOUNT,left+164,130),(DELETE_ACCOUNT,left+308,130)]{place(id,x,y,w,36);}y+=54;
+            for (id,x,w) in [(SAVE_ACCOUNT,left,130),(DELETE_ACCOUNT,left+144,130)]{place(id,x,y,w,36);}y+=54;
             place(ELEVATION_UPDATE,left,y,width,28);y+=44;place(ELEVATION_DISCOVER,left,y,150,36);place(ELEVATION_FILTER,left+164,y,250,36);place(SECONDARY,left+430,y,150,36);y+=54;
             place(849,left,y,width,24);y+=32;place(ELEVATION_CANDIDATE,left,y,width,200);y+=50;place(ELEVATION_PREVIEW,left,y,width,120);y+=144;
         }
@@ -320,7 +363,7 @@ impl Ui{
         let list=self.handle(DETAIL_TABLE);SendMessageW(list,LVM_DELETEALLITEMS,0,0);while SendMessageW(list,LVM_DELETECOLUMN,0,0)!=0{}
         for (index,(title,_,width)) in columns.iter().enumerate(){let mut title=wide(title);let column=LVCOLUMNW{mask:LVCF_TEXT|LVCF_WIDTH,cx:(*width as f64*self.scale) as i32,pszText:title.as_mut_ptr(),..zeroed()};SendMessageW(list,LVM_INSERTCOLUMNW,index,(&column as *const LVCOLUMNW) as isize);}
         for (index,item) in data[category].as_array().into_iter().flatten().enumerate(){for (column,(_,field,_)) in columns.iter().enumerate(){
-            let value=if tab==5{item}else{&item[*field]};let text=match value{serde_json::Value::Null=>String::new(),serde_json::Value::String(text)=>text.clone(),_=>value.to_string()};
+            let value=if tab==5{item}else{&item[*field]};let text=match value{serde_json::Value::Null=>String::new(),serde_json::Value::String(text) if category=="sessions" && *field=="state"=>win::session_state_label(text).into(),serde_json::Value::String(text)=>text.clone(),_=>value.to_string()};
             let mut text=wide(&text);let item=LVITEMW{mask:LVIF_TEXT,iItem:index as i32,iSubItem:column as i32,pszText:text.as_mut_ptr(),..zeroed()};SendMessageW(list,if column==0{LVM_INSERTITEMW}else{LVM_SETITEMW},0,(&item as *const LVITEMW) as isize);
         }}
     }}

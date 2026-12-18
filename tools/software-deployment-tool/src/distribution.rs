@@ -247,8 +247,14 @@ pub fn resolve(request:&Request)->Result<Value>{
     let path=match preset{
         "PublicDesktop"=>win::common_folder(&windows_sys::Win32::UI::Shell::FOLDERID_PublicDesktop)?,"PublicStartMenu"=>win::common_folder(&windows_sys::Win32::UI::Shell::FOLDERID_CommonPrograms)?,"ProgramDataCompany"=>PathBuf::from(data).join("Company"),
         "UserDesktop"|"UserDocuments"|"UserDownloads"=>{
-            let sessions=win::sessions(None)?;let users=sessions.as_array().into_iter().flatten().filter(|row|row["state"]=="Active"&&(request.session==0||row["sessionId"]==request.session)).collect::<Vec<_>>();
-            let account=if !request.distribution.user_account.is_empty(){request.distribution.user_account.as_str()}else{match users.as_slice(){[user]=>user["account"].as_str().ok_or("登录用户未知。")?,_=>return Err("用户目录预设需要明确选择目标电脑的登录用户。".into())}};
+            let sessions = win::sessions(None)?;
+            let account = if request.session != 0 {
+                win::find_selected_session(&sessions, request)?["account"].as_str().ok_or("登录用户未知。")?
+            } else if !request.distribution.user_account.is_empty() {
+                request.distribution.user_account.as_str()
+            } else {
+                return Err("用户目录预设需要明确选择目标电脑的登录用户。".into());
+            };
             let (name,fallback)=match preset{"UserDesktop"=>("Desktop","Desktop"),"UserDocuments"=>("Personal","Documents"),_=>("{374DE290-123F-4565-9164-39C4925E467B}","Downloads")};
             win::profile_folder(account,name,fallback)?
         },_=>return Err("目标预设无效。".into())

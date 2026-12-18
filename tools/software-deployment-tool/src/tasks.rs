@@ -78,11 +78,16 @@ fn process_created(pid:u32)->Option<String>{
 
 pub fn enqueue(batch: &str, target: &str, request: &Request) -> Result<()> {
     let now = timestamp();
+    let mut history_request = request.clone();
+    if matches!(history_request.operation.as_str(), "registry-editor-write" | "registry-editor-delete" | crate::registry_editor::WRITE_PERMISSIONS) {
+        history_request.value.clear();
+        history_request.registry_edit.expected.clear();
+    }
     database()?.execute(
         "INSERT INTO tasks(id,batch,target,operation,account,state,created,updated,request,owner_pid,owner_created)
          VALUES(?1,?2,?3,?4,?5,'Queued',?6,?6,?7,?8,?9)",
         params![request.id,batch,target,request.operation,request.account,now,
-            serde_json::to_string(request).map_err(|e|e.to_string())?,std::process::id(),process_created(std::process::id()).unwrap_or_default()]
+            serde_json::to_string(&history_request).map_err(|e|e.to_string())?,std::process::id(),process_created(std::process::id()).unwrap_or_default()]
     ).map_err(|e|e.to_string())?;
     Ok(())
 }

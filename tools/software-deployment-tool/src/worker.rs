@@ -22,6 +22,34 @@ pub(crate) fn write_result(path: &Path, id: &str, outcome: Result<Value>) -> Res
     win::io(fs::rename(temporary, path))
 }
 
+pub(crate) fn write_stage(request: &Request, manifest: &Path, phase: &str, detail: &str) {
+    let temporary = manifest.with_file_name("progress.json.new");
+    let path = manifest.with_file_name("progress.json");
+    let data = json!({"id":request.id,"progressKind":"Stage","phase":phase,"detail":detail});
+    if let Ok(bytes) = serde_json::to_vec(&data) {
+        if fs::write(&temporary, bytes).is_ok() { let _ = fs::rename(temporary, path); }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn successive_stages_replace_the_previous_receipt() {
+    let request = Request::default();
+    let directory = std::env::temp_dir().join(format!("CorpRustStageTest-{}", request.id));
+    fs::create_dir(&directory).unwrap();
+    let manifest = directory.join("request.json");
+    let path = directory.join("progress.json");
+    write_stage(&request, &manifest, "下载中", "download");
+    write_stage(&request, &manifest, "安装中", "install");
+    let receipt = fs::read(&path);
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(directory.join("progress.json.new"));
+    let _ = fs::remove_dir(directory);
+    let data: Value = serde_json::from_slice(&receipt.unwrap()).unwrap();
+    assert_eq!(data["id"], request.id);
+    assert_eq!(data["phase"], "安装中");
+}
+
 pub fn service(args: &[String]) -> Result<()> {
     let name = args.get(2).ok_or("缺少服务名")?.clone();
     if !name.starts_with("CorpRust_") || name.len()!=21 || !name[9..].bytes().all(|c|c.is_ascii_hexdigit()) { return Err("服务名无效。".into()); }
@@ -66,6 +94,12 @@ fn execute(request:&Request,manifest:&Path)->Result<Value> {
         "registry-query"=>win::transparent(&request.account,None),
         "registry-set"=>win::transparent(&request.account,Some(model::dword(&request.value)?)),
         "registry-browse"=>win::registry_browse(&request.key, request.registry_view),
+        crate::registry_editor::PERMISSIONS=>crate::registry_editor::permissions(request),
+        "registry-editor-browse"=>crate::registry_editor::browse(request),
+        "registry-editor-write"=>crate::registry_editor::write(request),
+        "registry-editor-delete"=>crate::registry_editor::delete(request),
+        "policy-update"=>crate::policy_update::run(request,manifest.parent().unwrap()),
+        operation if crate::windows_update::matches(operation) => crate::windows_update::run(request, manifest),
         "security-info"=>crate::logs::security_info(),
         "security-clear"=>crate::logs::clear_security(),
         "diagnostic-logs"=>crate::logs::diagnostic(&request.logs,manifest.parent().unwrap()),

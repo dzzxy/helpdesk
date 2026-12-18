@@ -5,7 +5,7 @@
 > 这不是「查找或删除重复文件」的工具，而是管理 Windows 数据去重（Dedup）功能的运维工具。
 
 - 当前版本：**2.5.0**
-- 下载：[DedupManager-v2.5.0.zip](https://github.com/dzzxy/helpdesk/releases/download/dedup-manager-v2.5.0/DedupManager-v2.5.0.zip)（[Release 页](https://github.com/dzzxy/helpdesk/releases/tag/dedup-manager-v2.5.0)）
+- 下载：[DedupManager-v2.5.0.zip](https://github.com/dzzxy/helpdesk/releases/download/dedup-manager-v2.5.0/DedupManager-v2.5.0.zip)（[Release 页](https://github.com/dzzxy/helpdesk/releases/tag/dedup-manager-v2.5.0)） · [SHA256SUMS.txt](https://github.com/dzzxy/helpdesk/releases/download/dedup-manager-v2.5.0/SHA256SUMS.txt)
 - 适用系统：Windows 10 / 11 x64；内置 AMD64 安装组件，脚本按系统选择，能否安装取决于目标系统与组件适用性（未验证所有 Windows 构建）
 - 形态：单文件 PowerShell 脚本，免编译；**源码即本目录中的 `manage-dedup.ps1`**，Release 的 ZIP 内包含同一份脚本
 

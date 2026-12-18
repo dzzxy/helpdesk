@@ -6,10 +6,10 @@ use std::{fs,io::{Read,Write},os::windows::process::CommandExt,process::{Command
 use windows_sys::Win32::{Foundation::*,Security::{*,Authorization::*},Storage::FileSystem::*,System::{IO::*,Pipes::*,Threading::*},UI::WindowsAndMessaging::*};
 use zeroize::Zeroizing;
 
-fn powershell()->String{
+pub(crate) fn powershell()->String{
     format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()))
 }
-fn encoded(script:&str)->String{STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())}
+pub(crate) fn encoded(script:&str)->String{STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())}
 fn script(id:&str)->String{include_str!("repair.ps1").replace("__TASK_ID__",id)}
 pub(crate) fn output(mut command:Command,stdin:Option<Zeroizing<Vec<u8>>>,timeout:Duration,cancel:&AtomicBool)->Result<String>{
     command.stdin(if stdin.is_some(){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x08000000);

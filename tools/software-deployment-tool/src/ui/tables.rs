@@ -7,16 +7,36 @@ pub(super) fn columns(page:i32)->&'static[(&'static str,i32)]{match page{
     3=>&[("目标电脑",125),("状态",85),("制造商",120),("型号",150),("序列号",135),("操作系统",220),("当前用户",150),("信息",260)],
     4=>&[("目标电脑",160),("状态",110),("当前值",90),("结果",480)],
     5=>&[("目标电脑",140),("修复状态",100),("DNS",100),("Ping",85),("3389 RDP",95),("445 SMB",95),("135 RPC",95),("WinRM 端口",120),("22 SSH",95),("协议深度检测",180),("推荐通道",140),("修复结果",240),("详细信息",320)],
+    POWERSHELL_PAGE=>&[("目标电脑",190),("状态",110),("退出码",85),("结果",420)],
     7=>&[("软件名称",240),("版本",130),("发布者",180),("类型",100),("架构",80),("大小",90),("可卸载",110)],
     8=>&[("目标电脑",170),("任务 ID",230),("状态",120),("退出码",85),("信息",400)],
     9=>&[("目标电脑",150),("状态",100),("事件",80),("发现",80),("诊断包",110),("信息",320)],
     10=>&[("软件",160),("程序",400),("启用",65),("信息",300)],
     11=>&[("状态",110),("模块",150),("目标电脑",150),("任务",180),("进度",75),("创建时间",150),("耗时",95),("执行信息",500)],
+    crate::local_groups::PAGE=>&[("目标电脑",160),("状态",110),("操作",140),("账号和组成员结果",520)],
+    maintenance::REGISTRY_PAGE=>&[("名称",250),("类型",148),("数据 / 结果",480)],
+    maintenance::POLICY_PAGE=>&[("目标电脑",155),("状态",110),("策略刷新结果",580)],
+    maintenance::UPDATE_PAGE=>&[("更新名称 / 结果",380),("状态",100),("KB 编号",100),("类型",72),("目标电脑",122),("范围",84)],
     _=>&[("目标电脑",155),("状态",130),("操作",145),("信息",440)],
 }}
 pub(super) fn row(page:i32,row:&Value)->Vec<String>{
     let data=&row["data"];let host=text(&row["computer"]);let state=text(&row["state"]);let detail=text(&row["detail"]);
     match page{
+        maintenance::REGISTRY_PAGE if data["entry"]=="key"=>vec![text(&data["name"]),"子项".into(),String::new()],
+        maintenance::REGISTRY_PAGE if data["entry"]=="permission"=>vec![text(&data["name"]),text(&data["kind"]),text(&data["data"])],
+        maintenance::REGISTRY_PAGE if data["entry"]=="value"=>vec![data["name"].as_str().filter(|name|!name.is_empty()).unwrap_or("(默认)").into(),crate::registry_editor::type_name(data["kind"].as_u64().unwrap_or_default() as u32).into(),text(&data["data"])],
+        maintenance::REGISTRY_PAGE=>vec![state,String::new(),detail],
+        maintenance::POLICY_PAGE=>vec![host,state,detail],
+        maintenance::UPDATE_PAGE=>{
+            let scope = match row["operation"].as_str() {
+                Some(crate::windows_update::OPTIONAL) => "可选更新",
+                Some(crate::windows_update::INSTALL) => "安装更新",
+                _ => "普通更新",
+            };
+            let update = &data["update"];
+            let result = if update.is_object() { text(&update["title"]) } else { detail };
+            vec![result,state,text(&update["kb"]),text(&update["kind"]),host,scope.into()]
+        },
         0=>vec![host,text(&row["id"]),state,if data["progressKind"]=="Stage"{text(&data["phase"])}else if matches!(data["state"].as_str(),Some("Succeeded"|"RebootRequired")){"100%".into()}else{String::new()},text(&data["exitCode"]),detail],
         1=>{
             let count=|name|data[name].as_u64().unwrap_or_default();
@@ -25,6 +45,7 @@ pub(super) fn row(page:i32,row:&Value)->Vec<String>{
         },
         3=>vec![host,state,text(&data["system"][0]["Manufacturer"]),text(&data["system"][0]["Model"]),text(&data["bios"][0]["SerialNumber"]),text(&data["operatingSystem"][0]["Caption"]),text(&data["system"][0]["UserName"]),detail],
         4=>vec![host,state,text(&data["data"]),if data["written"]==true{"已写入并回读验证".into()}else if data["value"].is_string(){"检测完成".into()}else{detail}],
+        POWERSHELL_PAGE=>vec![host,state,text(&data["exitCode"]),detail],
         5=>{
             let ports=data["ports"].as_array().or_else(||data.as_array());
             let status=|value:&Value|match value["reachable"].as_bool(){Some(true)=>format!("可达 {} ms",text(&value["elapsedMs"])),Some(false)=>"不可达".into(),None=>String::new()};
@@ -70,6 +91,13 @@ pub(super) fn timestamp(milliseconds:i64)->String{unsafe{
 }}
 pub(super) fn task_state(state:&str)->&str{match state{"Queued"=>"排队中","Running"=>"执行中","Cancelling"=>"取消中","Cancelled"=>"已取消","Succeeded"=>"成功","PartialSuccess"=>"部分成功","Failed"=>"失败","Unconfirmed"=>"结果待确认","Interrupted"=>"管理端已中断",_=>state}}
 pub(super) fn operation(operation:&str)->&str{match operation{
+    crate::powershell_task::OPERATION => "运行 PowerShell",
+    "policy-update"=>"组策略刷新","registry-editor-browse"=>"读取注册表","registry-editor-write"=>"修改注册表值",
+    crate::local_groups::CHECK=>"检查账号", crate::local_groups::ADD=>"添加组成员",
+    "registry-editor-delete"=>"删除注册表值", crate::registry_editor::PERMISSIONS=>"查看注册表项权限",
+    crate::registry_editor::WRITE_PERMISSIONS=>"修改注册表项权限",
+    crate::windows_update::CHECK=>"检查 Windows 更新",crate::windows_update::OPTIONAL=>"检查可选更新",
+    crate::windows_update::INSTALL=>"安装所选更新",
     "install"=>"软件安装","run"=>"直接运行","distribute"=>"文件夹分发","sessions"=>"检测登录会话","inventory"=>"电脑信息收集","registry-query"=>"检测当前值","registry-set"=>"修改固定值","diagnose"=>"连接诊断","connection-repair"=>"连接修复","bcu-scan"=>"扫描已安装软件","bcu-uninstall"=>"软件卸载","bcu-delete-junk"=>"卸载残留清理","security-clear"=>"安全日志维护","security-info"=>"检测日志状态","diagnostic-logs"=>"日志诊断收集","elevation-create"|"elevation-approve"=>"创建软件授权","elevation-preview"=>"预览软件详情","elevation-discover"=>"查找软件入口","elevation-list"=>"查看已有授权","elevation-revoke"=>"撤销软件授权",_=>operation
 }}
 pub(super) fn sort_key(value:&str)->(u8,u128,String){
@@ -82,9 +110,11 @@ pub(super) fn shown_records<'a>(page:i32,records:&'a[Value],query:&str,sort:Opti
 }
 pub(super) fn history_row(entry:&crate::tasks::Entry)->Vec<String>{
     let duration=if matches!(entry.state.as_str(),"Queued"|"Running"|"Cancelling"){crate::tasks::timestamp()}else{entry.updated}.saturating_sub(entry.created).max(0)/1000;
-    let title=if !entry.request.install.display_name.is_empty(){entry.request.install.display_name.clone()}else if !entry.request.bcu.display_name.is_empty(){entry.request.bcu.display_name.clone()}else if !entry.request.source.is_empty(){std::path::Path::new(&entry.request.source).file_name().unwrap_or_default().to_string_lossy().into_owned()}else{operation(&entry.operation).into()};
+    let update_install = entry.operation == crate::windows_update::INSTALL;
+    let title=if update_install && !entry.request.arguments.is_empty(){entry.request.arguments.clone()}else if !entry.request.install.display_name.is_empty(){entry.request.install.display_name.clone()}else if !entry.request.bcu.display_name.is_empty(){entry.request.bcu.display_name.clone()}else if !entry.request.source.is_empty(){std::path::Path::new(&entry.request.source).file_name().unwrap_or_default().to_string_lossy().into_owned()}else{operation(&entry.operation).into()};
     let progress=if entry.state=="Succeeded"{100}else{entry.progress};
-    vec![task_state(&entry.state).into(),operation(&entry.operation).into(),entry.target.clone(),title,format!("{progress}%"),timestamp(entry.created),format!("{duration} 秒"),entry.detail.clone()]
+    let progress_text = if update_install && entry.state != "Succeeded" { String::new() } else { format!("{progress}%") };
+    vec![task_state(&entry.state).into(),operation(&entry.operation).into(),entry.target.clone(),title,progress_text,timestamp(entry.created),format!("{duration} 秒"),entry.detail.clone()]
 }
 pub(super) fn header(window:HWND,columns:usize,sort:Option<(usize,bool)>){unsafe{
     let header=SendMessageW(window,LVM_GETHEADER,0,0) as HWND;

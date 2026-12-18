@@ -22,7 +22,7 @@ pub(super) unsafe fn attach(ui:&mut Ui){unsafe{
     ui.canvas=CreateWindowExW(WS_EX_CONTROLPARENT,class.as_ptr(),null(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_CLIPCHILDREN,0,0,1,1,ui.window,null_mut(),instance,null());
     for control in &ui.controls{if (control.x>=236||control.id==528)&&!matches!(control.id,TITLE|529|CLEAR_TARGETS){SetParent(control.handle,ui.canvas);}}
 }}
-pub(super) fn minimum(ui:&Ui)->i32{match ui.page{0=>1430,1=>860,3=>880,4=>650,5=>730,7=>850,8=>760,9=>930,10=>930+ui.elevation_receipt_height()+if ui.checked(ELEVATION_ADVANCED){420}else{0}+if ui.checked(ELEVATION_MANAGE){240}else{0},_=>700}}
+pub(super) fn minimum(ui:&Ui)->i32{match ui.page{0=>1430,1=>860,3=>880,4=>650,5=>730,7=>850,8=>760,9=>930,10=>1003+ui.elevation_receipt_height()+if ui.checked(ELEVATION_ADVANCED){420}else{0}+if ui.checked(ELEVATION_MANAGE){240}else{0},_=>700}}
 pub(super) unsafe fn layout(ui:&Ui,rect:&mut RECT){unsafe{
     let px=|n:i32|(n as f64*ui.scale).round() as i32;let real_bottom=rect.bottom;
     let virtual_bottom=real_bottom.max(px(minimum(ui)));
@@ -60,24 +60,40 @@ pub(super) fn scroll(ui:&Ui,w:WPARAM,wheel:bool){unsafe{
     SetScrollInfo(ui.canvas,SB_VERT,&SCROLLINFO{cbSize:size_of::<SCROLLINFO>() as u32,fMask:SIF_POS,nPos:next,..zeroed()},1);
     RedrawWindow(ui.canvas,null(),null_mut(),RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }}
-pub(super) fn background(page:i32)->u32{if matches!(page,0|1|3|8|9|11){0x00f5f1ed}else{0x00f8f7f7}}
+pub(super) fn background(_page:i32)->u32{theme::CANVAS}
 unsafe fn paint(ui:&Ui,dc:HDC){unsafe{
     let mut rect:RECT=zeroed();GetClientRect(ui.canvas,&mut rect);let bg=CreateSolidBrush(background(ui.page));FillRect(dc,&rect,bg);DeleteObject(bg);
     let px=|n:i32|(n as f64*ui.scale).round() as i32;let offset=ui.page_state.scroll[ui.page as usize].get();
     let width=(rect.right as f64/ui.scale) as i32-36;let bottom=minimum(ui).max(((rect.bottom+px(88)) as f64/ui.scale) as i32);
     let card=|x:i32,y:i32,w:i32,h:i32,color:u32|{
-        let brush=CreateSolidBrush(color);let pen=CreatePen(PS_SOLID,1,0x00ece8e6);let old_brush=SelectObject(dc,brush);let old_pen=SelectObject(dc,pen);
+        let brush=CreateSolidBrush(color);let pen=CreatePen(PS_SOLID,1,theme::BORDER);let old_brush=SelectObject(dc,brush);let old_pen=SelectObject(dc,pen);
         RoundRect(dc,px(x),px(y-88)-offset,px(x+w),px(y+h-88)-offset,px(8),px(8));SelectObject(dc,old_brush);SelectObject(dc,old_pen);DeleteObject(brush);DeleteObject(pen);
     };
     match ui.page{
         0=>{card(18,100,width,72,0xffffff);card(18,180,width-324,900,0xffffff);card(width-292,180,310,590,0xffffff);card(18,1090,width,bottom-1160,0xffffff);},
         1=>{card(18,100,width,480,0xffffff);let half=(width-18)/2;card(24,180,half-12,228,0x00fcfaf8);card(half+42,180,half-12,228,0x00fcfaf8);card(18,584,width,bottom-650,0xffffff);},
         3=>{card(18,100,width,224,0xffffff);card(18,332,width,bottom-396,0xffffff);},
+        4=>{card(18,100,width,396,theme::WHITE);card(18,502,width,(bottom-512).max(140),theme::WHITE);},
         5=>{card(18,100,width,146,0xffffff);card(18,254,width,bottom-320,0xffffff);},
+        POWERSHELL_PAGE=>{
+            card(18,100,width,200,theme::WHITE);
+            card(18,308,width,(bottom-318).max(210),theme::WHITE);
+        },
         7=>{card(18,100,width,194,0xffffff);card(18,298,width,bottom-364,0xffffff);},
         8=>{card(18,100,width,292,0xffffff);card(18,400,width,bottom-466,0xffffff);},
         9=>{card(18,100,width,326,0xffffff);card(18,438,width,bottom-496,0xffffff);},
-        10=>card(32,194,width-28,534,0xffffff),
-        11=>{card(18,100,width,122,0x002d2118);card(18,232,width,bottom-298,0xffffff);},_=>()
+        10=>card(32,194,width-28,607,0xffffff),
+        11=>{card(18,100,width,122,theme::NIGHT);card(18,232,width,bottom-298,theme::WHITE);},
+        maintenance::REGISTRY_PAGE | maintenance::POLICY_PAGE => {
+            let table_y = if ui.page == maintenance::REGISTRY_PAGE { 415 } else { 367 };
+            card(18,100,width,table_y-108,theme::WHITE);
+            card(18,table_y,width,(bottom-table_y-10).max(180),theme::WHITE);
+        },
+        maintenance::UPDATE_PAGE => {
+            card(18,100,width,207,theme::WHITE);
+            card(18,316,width,120,theme::PANEL);
+            card(18,446,width,(bottom-456).max(180),theme::WHITE);
+        },
+        _=>()
     }
 }}

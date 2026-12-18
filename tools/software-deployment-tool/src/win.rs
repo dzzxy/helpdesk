@@ -42,6 +42,40 @@ impl NetworkIdentity {
 }
 impl Drop for NetworkIdentity { fn drop(&mut self) { unsafe { if let Some(previous)=&self.previous{windows_sys::Win32::System::Threading::SetThreadToken(null(),previous.0);}else{RevertToSelf();} } } }
 
+pub fn logged_on_session(row: &Value) -> bool {
+    matches!(row["state"].as_str(), Some("Active" | "Disconnected"))
+        && row["sessionId"].as_u64().is_some_and(|id| id > 0 && id <= u32::MAX as u64)
+        && row["account"].as_str().is_some_and(|account| !account.trim().is_empty())
+}
+
+pub fn session_state_label(state: &str) -> &str {
+    match state {
+        "Active" => "活动",
+        "Disconnected" => "已断开，仍登录",
+        "Other" | "Disconnected/Other" => "其他状态",
+        _ => state,
+    }
+}
+
+pub fn find_selected_session<'a>(rows: &'a Value, request: &crate::model::Request) -> Result<&'a Value> {
+    if request.session == 0 { return Err("未选定可用的登录会话，请先检测登录会话。".into()); }
+    let row = rows.as_array().into_iter().flatten().find(|row|
+        logged_on_session(row) && row["sessionId"] == request.session
+    ).ok_or("所选会话已结束或不可用，请重新检测登录会话。")?;
+    if !request.session_account.is_empty() && !row["account"].as_str()
+        .is_some_and(|account| account.eq_ignore_ascii_case(&request.session_account)) {
+        return Err("所选会话的登录账号已变化，请重新检测。".into());
+    }
+    Ok(row)
+}
+
+pub fn require_active_session(rows: &Value, request: &crate::model::Request) -> Result<()> {
+    if find_selected_session(rows, request)?["state"] == "Disconnected" {
+        return Err("所选用户仍登录，但会话已断开。请恢复该用户的会话后再运行交互任务。".into());
+    }
+    Ok(())
+}
+
 pub fn sessions(computer: Option<&str>) -> Result<Value> {
     unsafe {
         let server = match computer {
@@ -52,12 +86,17 @@ pub fn sessions(computer: Option<&str>) -> Result<Value> {
         let ok = WTSEnumerateSessionsW(server, 0, 1, &mut data, &mut count);
         if ok == 0 { if !server.is_null() { WTSCloseServer(server); } return Err(error("读取会话失败")); }
         let mut rows = Vec::new();
-        for info in std::slice::from_raw_parts(data, count as usize) {
+        let entries = if count == 0 || data.is_null() { &[] } else { std::slice::from_raw_parts(data, count as usize) };
+        for info in entries {
             let user = session_string(server, info.SessionId, WTSUserName);
             if user.is_empty() { continue; }
             let domain = session_string(server, info.SessionId, WTSDomainName);
-            rows.push(json!({"sessionId": info.SessionId, "account": format!("{domain}\\{user}"),
-                "state": if info.State == WTSActive { "Active" } else { "Disconnected/Other" },
+            let account = if domain.is_empty() { user } else { format!("{domain}\\{user}") };
+            let state = if info.State == WTSActive { "Active" }
+                else if info.State == WTSDisconnected { "Disconnected" }
+                else { "Other" };
+            rows.push(json!({"sessionId": info.SessionId, "account": account,
+                "state": state,
                 "station": string(info.pWinStationName), "client": session_string(server, info.SessionId, WTSClientName)}));
         }
         WTSFreeMemory(data.cast()); if !server.is_null() { WTSCloseServer(server); }
@@ -283,3 +322,31 @@ pub unsafe extern "system" fn listview_scroll(window:HWND,message:u32,w:WPARAM,l
     }
     windows_sys::Win32::UI::Shell::DefSubclassProc(window,message,w,l)
 }}
+
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_session_can_be_selected_but_cannot_start_interactive_work() {
+        let sessions = json!([
+            {"sessionId": 3, "account": "DOMAIN\\other", "state": "Active"},
+            {"sessionId": 8, "account": "DOMAIN\\selected", "state": "Disconnected"},
+            {"sessionId": 0, "account": "SYSTEM", "state": "Active"},
+            {"sessionId": 4, "account": "", "state": "Other"},
+        ]);
+        assert_eq!(sessions.as_array().unwrap().iter().filter(|row| logged_on_session(row)).count(), 2);
+        let mut request = crate::model::Request {
+            session: 8, session_account: "domain\\Selected".into(), ..Default::default()
+        };
+        assert_eq!(find_selected_session(&sessions, &request).unwrap()["sessionId"], 8);
+        assert!(require_active_session(&sessions, &request).unwrap_err().contains("已断开"));
+        request.session = 3;
+        assert!(find_selected_session(&sessions, &request).unwrap_err().contains("账号已变化"));
+        request.session_account = "DOMAIN\\other".into();
+        assert!(require_active_session(&sessions, &request).is_ok());
+        request.session = 9;
+        assert!(find_selected_session(&sessions, &request).is_err());
+    }
+}

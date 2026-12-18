@@ -1,5 +1,10 @@
 #![windows_subsystem = "windows"]
 mod admin;
+mod local_groups;
+mod registry_editor;
+mod policy_update;
+mod powershell_task;
+mod windows_update;
 mod inventory;
 mod export;
 mod tasks;
@@ -52,6 +57,8 @@ fn main() {
             approved::service::send(&request).map(|_|())
         }),
         Some("--service") => worker::service(&args),
+        Some("--windows-update-scan") => args.get(2).ok_or("缺少 Windows 更新任务路径。".into())
+            .and_then(|path| windows_update::child(std::path::Path::new(path))),
         Some("--broker") => worker::broker(&args),
         Some("--self-test") => {
             let result = worker::self_test();

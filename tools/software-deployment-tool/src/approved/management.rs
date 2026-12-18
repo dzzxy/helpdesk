@@ -207,6 +207,11 @@ pub fn execute(request:&Request,credentials:&Credentials)->Result<Value>{
         if !request.elevation.trusted{return Err("必须明确确认授权的软件和运行链可信。".into());}
         let mut candidate=request.elevation.candidate.clone().ok_or("请先预览软件目标。")?;
         let user=&request.elevation.user_account;
+        let sessions = win::sessions(None)?;
+        let row = win::find_selected_session(&sessions, request)?;
+        if !row["account"].as_str().is_some_and(|account| account.eq_ignore_ascii_case(user)) {
+            return Err("授权用户与当前所选会话不一致，请重新检测。".into());
+        }
         if candidate.allowed_sids!=vec![win::account_sid(user)?]{return Err("目标用户与预览不一致。".into());}
         policy::TargetLease::open(&candidate,true)?;
         desktop(user)?;

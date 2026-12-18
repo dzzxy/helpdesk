@@ -129,9 +129,7 @@ fn uninstall_filter(xml:&str)->Result<String>{
 }
 pub fn uninstall(request:&Request,directory:&Path)->Result<Value>{
     let sessions=win::sessions(None)?;
-    if !sessions.as_array().unwrap().iter().any(|session|session["sessionId"]==request.session&&session["state"]=="Active"){
-        return Err("选定的卸载会话不再活动。".into());
-    }
+    win::require_active_session(&sessions, request)?;
     if request.bcu.session_user_sid.is_empty()||crate::admin::session_user_sid(request.session)?!=request.bcu.session_user_sid{return Err("卸载会话的登录用户已变化，请重新检测用户。".into());}
     let filter=uninstall_filter(&request.bcu.selected_entry)?;
     let document=roxmltree::Document::parse(&request.bcu.selected_entry).map_err(|e|e.to_string())?;

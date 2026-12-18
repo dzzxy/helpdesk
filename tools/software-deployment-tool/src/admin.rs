@@ -29,13 +29,23 @@ impl Process {
     }
 }
 pub fn spawn_as(token: HANDLE, exe: &str, arguments: &str, directory: &str) -> Result<Process> {
+    spawn_as_with_flags(token, exe, arguments, directory, 0)
+}
+pub fn spawn_hidden_as(token: HANDLE, exe: &str, arguments: &str, directory: &str) -> Result<Process> {
+    spawn_as_with_flags(token, exe, arguments, directory, CREATE_NO_WINDOW)
+}
+fn spawn_as_with_flags(token: HANDLE, exe: &str, arguments: &str, directory: &str, flags: u32) -> Result<Process> {
     unsafe {
         let mut env = null_mut(); win::check(CreateEnvironmentBlock(&mut env, token, 0), "创建账号环境失败")?;
         let mut si: STARTUPINFOW = zeroed(); si.cb = size_of::<STARTUPINFOW>() as u32;
         let mut desktop = wide("winsta0\\default"); si.lpDesktop = desktop.as_mut_ptr();
+        if flags & CREATE_NO_WINDOW != 0 {
+            si.dwFlags |= STARTF_USESHOWWINDOW;
+            si.wShowWindow = windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE as u16;
+        }
         let mut pi: PROCESS_INFORMATION = zeroed();
         let ok = CreateProcessAsUserW(token, wide(exe).as_ptr(), wide(&format!("\"{exe}\" {arguments}")).as_mut_ptr(), null(), null(), 0,
-            CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, env, wide(directory).as_ptr(), &si, &mut pi);
+            CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | flags, env, wide(directory).as_ptr(), &si, &mut pi);
         DestroyEnvironmentBlock(env); win::check(ok, "无法在目标会话启动进程")?;
         let process = Handle(pi.hProcess); let thread = Handle(pi.hThread);
         // Assign a job before resuming so the timeout boundary covers every descendant.
@@ -258,15 +268,9 @@ pub(crate) fn confirm_action(title:&str,heading:&str,detail:&str,action:&str,dir
     if selected != IDOK || cancel.exists() { return Err("用户取消或 IT 已取消操作。".into()); }
     Ok(())
 }
-fn progress(request:&Request,manifest:&Path,phase:&str,detail:&str){
-    let temporary=manifest.with_file_name("progress.json.new");let path=manifest.with_file_name("progress.json");
-    let data=json!({"id":request.id,"progressKind":"Stage","phase":phase,"detail":detail});
-    if let Ok(bytes)=serde_json::to_vec(&data){if std::fs::write(&temporary,bytes).is_ok(){let _=std::fs::rename(temporary,path);}}
-}
-
 pub fn install(request: &Request, credentials: &Credentials, manifest: &Path, mut acknowledge: impl FnMut() -> Result<()>) -> Result<Value> {
     let sessions = win::sessions(None)?;
-    if !sessions.as_array().unwrap().iter().any(|s|s["sessionId"] == request.session && s["state"] == "Active") { return Err("所选会话已不再活动，请重新检测。".into()); }
+    win::require_active_session(&sessions, request)?;
     let session = AdminSession::new(credentials, request.session)?;
     let package = crate::worker::expand(&request.source);
     if !Path::new(&package).is_file() { return Err("目标安装文件不存在。".into()); }
@@ -276,7 +280,7 @@ pub fn install(request: &Request, credentials: &Credentials, manifest: &Path, mu
     let mut wizard=if request.operation=="install"{Some(crate::install_wizard::Wizard::open(request,Path::new(&package),manifest.parent().unwrap())?)}else{None};
     if let Some(wizard)=wizard.as_mut(){
         acknowledge()?;
-        progress(request,manifest,"等待用户","等待目标电脑用户在 IT 软件安装向导中点击下一步。");
+        crate::worker::write_stage(request,manifest,"等待用户","等待目标电脑用户在 IT 软件安装向导中点击下一步。");
         if !wizard.wait_for_confirmation(Duration::from_secs(request.timeout as u64))?{
             return Ok(json!({"cancelled":true,"state":"Cancelled","exitCode":1602,"details":"用户或管理员取消安装，未启动安装器。"}));
         }
@@ -290,7 +294,7 @@ pub fn install(request: &Request, credentials: &Credentials, manifest: &Path, mu
     let process = spawn_as(session.token.0, &exe, &args, &Path::new(&package).parent().unwrap().to_string_lossy())?;
     if let Err(e) = job.assign(process.handle.0) { unsafe { TerminateProcess(process.handle.0, 1); } return Err(e); }
     process.resume()?;
-    progress(request,manifest,"执行中","安装器正在目标桌面运行，请按目标机安装界面完成操作。");
+    crate::worker::write_stage(request,manifest,"执行中","安装器正在目标桌面运行，请按目标机安装界面完成操作。");
     let start = Instant::now(); let timeout = Duration::from_secs(if request.operation == "run" { 10 } else { request.timeout } as u64);
     if request.operation != "install" { acknowledge()?; }
     let mut installer_exit_at = None;
@@ -327,7 +331,7 @@ pub fn install(request: &Request, credentials: &Credentials, manifest: &Path, mu
         if wait == WAIT_OBJECT_0 {
             if installer_exit_at.is_none(){
                 let detail = "主安装器已退出，正在检查子进程及安装结果。";
-                progress(request,manifest,"检查结果",detail);
+                crate::worker::write_stage(request,manifest,"检查结果",detail);
                 if let Some(wizard) = &wizard { wizard.status(detail); }
             }
             let mut exit = 0;
@@ -359,7 +363,7 @@ pub fn install(request: &Request, credentials: &Credentials, manifest: &Path, mu
                 let post_install=if state!="Unconfirmed"{
                     if snapshot.is_some() {
                         let detail = "安装器已退出，正在识别软件入口并处理快捷方式或授权。";
-                        progress(request,manifest,"安装后处理",detail);
+                        crate::worker::write_stage(request,manifest,"安装后处理",detail);
                         if let Some(wizard) = &wizard { wizard.status(detail); }
                     }
                     let user=sessions.as_array().into_iter().flatten().find(|row|row["sessionId"]==request.session).and_then(|row|row["account"].as_str()).unwrap_or_default();
