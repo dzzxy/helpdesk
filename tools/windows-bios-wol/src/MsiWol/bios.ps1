@@ -66,7 +66,7 @@ function Confirm-SceWinSignature($Executable) {
     foreach ($file in @($Executable) + @(Get-ChildItem -LiteralPath $Executable.DirectoryName -Filter '*.sys' -File)) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
         if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'AMI US HOLDINGS|American Megatrends|Microsoft') {
-            throw "The MSI Center component failed signature verification: $($file.Name)."
+            throw "The SCEWIN component failed signature verification: $($file.Name)."
         }
     }
 }
@@ -118,7 +118,7 @@ function Install-MsiSdk($OfflineInstaller) {
     'OPENED'
 }
 
-function Get-Question([string[]]$Lines, [string[]]$Names, $Recommended, [bool]$Required, $Requested) {
+function Get-Question([string[]]$Lines, [string[]]$Names, $Recommended, [bool]$Required, $Requested, [string[]]$AllowedChoices) {
     $indices = @(for ($i = 0; $i -lt $Lines.Length; $i++) {
         if ($Lines[$i] -match '^Setup Question\s*=\s*(.+?)\s*$' -and $Matches[1] -cin $Names) { $i }
     })
@@ -141,7 +141,9 @@ function Get-Question([string[]]$Lines, [string[]]$Names, $Recommended, [bool]$R
         @($block -match '^Setup Question\s*=').Count -ne 1) { throw "Invalid setting block for $name." }
     $values = @($block -match '^Value\s*=')
     $options = @($block -match '^(?:Options\s*=\s*|\s+)\*?\[[0-9a-f]+\]')
-    $expectedChoices = if ($Recommended -eq 'BIOS') { @('BIOS','OS') } else { @('Enabled','Disabled') }
+    $expectedChoices = if ($AllowedChoices) { $AllowedChoices }
+        elseif ($Recommended -eq 'BIOS') { @('BIOS','OS') }
+        else { @('Enabled','Disabled') }
     if ($values.Count -eq 1 -and $options.Count -eq 0 -and $Recommended -ne 'BIOS' -and
         $values[0] -match '^(Value\s*=\s*)([01])(\s*//\s*Enabled\s*=\s*1,\s*Disabled\s*=\s*0\s*)$') {
         $current = if ($Matches[2] -eq '1') { 'Enabled' } else { 'Disabled' }
@@ -191,12 +193,35 @@ function Get-WolPlan([string[]]$Lines, [string[]]$Requested = @('','','','')) {
     $crc = @($header -match '^\s*HIICrc32\b')
     if ($crc.Count -ne 1 -or $crc[0] -notmatch '^HIICrc32\s*=\s*[0-9a-f]{1,8}\s*$' -or
         @($header -match '^(?!//|HIICrc32\b)\S').Count) { throw 'Invalid SCEWIN script header.' }
-    $rows = @(
+    $rows = if ($asus) {
+        $definitions = @(
+            @{ Names = @('Wake on LAN Enable', 'Wake on LAN'); Target = 'Enabled' }
+            @{ Names = @('Power On By PCI-E', 'Power On By PCI-E/PCI', 'Power On By PCI Express'); Target = 'Enabled' }
+            @{ Names = @('ErP Ready'); Target = 'Disabled'; Choices = @(
+                'Disabled', 'Enabled', 'Enable(S4+S5)', 'Enable(S5)', 'Enabled (S4+S5)', 'Enabled (S5)',
+                'Enabled(S4+S5)', 'Enabled(S5)', 'Enable (S4+S5)', 'Enable (S5)'
+            ) }
+        )
+        for ($index = 0; $index -lt $definitions.Count; $index++) {
+            $definition = $definitions[$index]
+            try {
+                $row = Get-Question $Lines $definition.Names $definition.Target $false $Requested[$index] $definition.Choices
+                if ($row.Recommended -cnotin $row.Choices) { $row.Recommended = '—' }
+                $row
+            } catch {
+                if ($Requested[$index]) { throw }
+                [pscustomobject]@{
+                    Name=$definition.Names[0]; Current='Unsupported'; Target=''; Recommended='—'
+                    Choices=@(); Patch=@(); Original=@()
+                }
+            }
+        }
+    } else { @(
         Get-Question $Lines @('Wake on LAN Enable') 'Enabled' $false $Requested[0]
         Get-Question $Lines @('Wake Up Event By') 'BIOS' $false $Requested[1]
         Get-Question $Lines @('Resume By PCI-E/Networking Device','Resume By PCI-E Device') 'Enabled' $true $Requested[2]
         Get-Question $Lines @('ErP Ready') 'Disabled' $false $Requested[3]
-    )
+    ) }
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
         $text = (@($board.Product, $bios, $toolSource, $toolHash, $crc[0]) + @($rows | ForEach-Object { $_.Original })) -join [char]10
@@ -220,8 +245,15 @@ try {
     $payload = @(for ($i=0; $i -lt $bundleNames.Count; $i++) { [string][Console]::ReadLine() })
     $hasBundle = @($payload | Where-Object { $_ }).Count -eq $bundleNames.Count
     $board = Get-CimInstance Win32_BaseBoard
-    if ($board.Manufacturer -notmatch '^(Micro-Star International|MSI)') { throw 'This tool requires an MSI motherboard.' }
     $bios = (Get-CimInstance Win32_BIOS).SMBIOSBIOSVersion
+    if ($asus) {
+        if ($board.Manufacturer -notmatch '^(ASUSTeK\b|ASUS\b)' -or !$board.Product -or !$bios) {
+            throw '未识别到有效的华硕主板型号和 BIOS 版本。'
+        }
+        if (!$hasBundle -or $operation -cnotin @('read','read-bundled','apply')) { throw '无效的华硕工具操作或 SCEWIN 组件缺失。' }
+    } elseif ($board.Manufacturer -notmatch '^(Micro-Star International|MSI)') {
+        throw 'This tool requires an MSI motherboard.'
+    }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
     if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this tool as a Windows administrator.' }
@@ -232,13 +264,13 @@ try {
     }
     $mutex = [Threading.Mutex]::new($false, 'Global\MsiWolFirmwareOperation')
     try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
-    if (!$locked) { throw 'Another MSI WoL operation is running. Try again after it finishes.' }
+    if (!$locked) { throw 'Another SCEWIN operation is running. Try again after it finishes.' }
     $tool = $null
     $toolSource = 'MSI Center'
     if (!$hasBundle -and $operation -cne 'read-bundled') { $tool = Find-SceWin }
     if (!$tool -and $hasBundle) {
         $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
-        $folder = Join-Path $programFiles ('MSI-WoL-' + [guid]::NewGuid().ToString('N'))
+        $folder = Join-Path $programFiles ('SCEWIN-WoL-' + [guid]::NewGuid().ToString('N'))
         $bundleFolder = (New-Item -ItemType Directory -Path $folder).FullName
         $tool = Expand-SceWinBundle $payload $bundleFolder
         $toolSource = 'bundled'

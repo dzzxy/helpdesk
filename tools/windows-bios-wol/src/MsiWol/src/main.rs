@@ -14,6 +14,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+#[cfg(feature = "asus")]
+const SCRIPT: &str = concat!("$asus = $true\n", include_str!("../bios.ps1"));
+#[cfg(not(feature = "asus"))]
 const SCRIPT: &str = include_str!("../bios.ps1");
 const BOOTSTRAP: &str = "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))";
 const SCEWIN_BUNDLE: [&[u8]; 3] = [
@@ -22,7 +25,13 @@ const SCEWIN_BUNDLE: [&[u8]; 3] = [
     include_bytes!(concat!(env!("OUT_DIR"), "/amigendrv64.sys")),
 ];
 const HAS_BUNDLE: bool = !SCEWIN_BUNDLE[0].is_empty();
-const TITLE: &str = "MSI 主板网络唤醒";
+const ASUS: bool = cfg!(feature = "asus");
+const ROW_COUNT: usize = if ASUS { 3 } else { 4 };
+const TITLE: &str = if ASUS {
+    "华硕主板网络唤醒"
+} else {
+    "MSI 主板网络唤醒"
+};
 const REFRESH: usize = 101;
 const SAVE: usize = 102;
 const SETUP: usize = 103;
@@ -35,6 +44,16 @@ struct Setting {
     choices: Vec<String>,
 }
 
+impl Setting {
+    fn current_label(&self) -> &str {
+        match self.current.as_str() {
+            "Unavailable" => "固件未提供",
+            "Unsupported" => "无法确认",
+            current => current,
+        }
+    }
+}
+
 struct Preview {
     title: String,
     token: String,
@@ -45,16 +64,11 @@ impl Preview {
     fn display(&self) -> String {
         let mut text = String::new();
         for setting in &self.settings {
-            let current = if setting.current == "Unavailable" {
-                "固件未提供"
-            } else {
-                &setting.current
-            };
             writeln!(
                 text,
                 "{}\n    当前 {}，建议 {}，可选 {}\n",
                 setting.name,
-                current,
+                setting.current_label(),
                 setting.target,
                 setting.choices.join(" / ")
             )
@@ -152,7 +166,8 @@ fn run_bios(
             _ => return Err("收到了无法识别的 BIOS 工具输出。".into()),
         }
     }
-    if preview.title.is_empty() || preview.token.len() != 64 || preview.settings.len() != 4 {
+    if preview.title.is_empty() || preview.token.len() != 64 || preview.settings.len() != ROW_COUNT
+    {
         return Err("未收到完整的 BIOS 预览结果。".into());
     }
     Ok(preview)
@@ -184,10 +199,10 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 struct Editor {
-    labels: [HWND; 4],
-    current_values: [HWND; 4],
-    values: [HWND; 4],
-    recommendations: [HWND; 4],
+    labels: [HWND; ROW_COUNT],
+    current_values: [HWND; ROW_COUNT],
+    values: [HWND; ROW_COUNT],
+    recommendations: [HWND; ROW_COUNT],
     save: HWND,
     refresh: HWND,
     setup: HWND,
@@ -278,18 +293,14 @@ impl Editor {
                 SetWindowTextW(hwnd, wide(&preview.title).as_ptr());
                 for (index, setting) in preview.settings.iter().enumerate() {
                     SetWindowTextW(self.labels[index], wide(&setting.name).as_ptr());
-                    let current = if setting.choices.is_empty() {
-                        "固件未提供"
-                    } else {
-                        &setting.current
-                    };
+                    let current = setting.current_label();
                     SetWindowTextW(self.current_values[index], wide(current).as_ptr());
                     SetWindowTextW(self.recommendations[index], wide(&setting.target).as_ptr());
                     let combo = self.values[index];
                     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
                     let choices = &setting.choices;
                     if choices.is_empty() {
-                        SendMessageW(combo, CB_ADDSTRING, 0, wide("固件未提供").as_ptr() as isize);
+                        SendMessageW(combo, CB_ADDSTRING, 0, wide(current).as_ptr() as isize);
                         SendMessageW(combo, CB_SETCURSEL, 0, 0);
                     } else {
                         for choice in choices {
@@ -308,8 +319,10 @@ impl Editor {
                 self.preview = Some(preview);
                 if saved {
                     "已写入并回读确认，请重启生效。".into()
-                } else {
+                } else if can_edit || !ASUS {
                     "请选择要修改的值，再点击保存。".into()
+                } else {
+                    "此固件未导出可修改的网络唤醒或 ErP 设置。".into()
                 }
             }
             Err(error) => {

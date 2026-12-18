@@ -6,6 +6,12 @@ fn main() {
     const BUNDLE_DIRECTORY: &str = "MSI_WOL_SCEWIN_DIR";
     println!("cargo:rerun-if-env-changed={BUNDLE_DIRECTORY}");
     let source = env::var_os(BUNDLE_DIRECTORY).map(PathBuf::from);
+    if env::var_os("CARGO_FEATURE_ASUS").is_some() {
+        assert!(
+            source.is_some(),
+            "The ASUS build requires the tested SCEWIN bundle"
+        );
+    }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     for name in ["SCEWIN_64.exe", "amifldrv64.sys", "amigendrv64.sys"] {
         let destination = output.join(name);

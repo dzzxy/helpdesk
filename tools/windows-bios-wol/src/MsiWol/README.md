@@ -26,3 +26,10 @@ cargo build --release --locked
 ```
 
 SCEWIN 和驱动属于第三方组件。公开发布包含这些组件的构建前，请核对对应的再分发条款。
+
+
+## 华硕版本
+
+华硕与微星共用本工程。通过 `--features asus` 构建华硕版本，需指定 `MSI_WOL_SCEWIN_DIR` 提供 SCEWIN 和两个驱动。生成的 `msi-wol.exe` 可命名为 `ASUS-WoL.exe`。
+
+华硕版读取固件提供的 Wake on LAN、Power On By PCI-E 和 ErP Ready 设置，未能识别的项目显示为无法确认。支持界面选择、确认保存及回读，具体可用设置取决于主板和 BIOS。
